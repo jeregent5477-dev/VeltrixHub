@@ -1,0 +1,1179 @@
+--[[
+    Veltrix Hub | MMV
+    By: ZVLQRXS
+    Discord: https://discord.gg/DvFE6cVV5N
+
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mmv"))()
+]]
+
+local SCRIPT_URL = "https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mmv"
+local DISCORD_INVITE = "https://discord.gg/DvFE6cVV5N"
+local CONFIG_FILE = "VeltrixHub/MMVHub.json"
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+local VirtualUser = game:GetService("VirtualUser")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
+
+local env = getgenv and getgenv() or _G
+if env.VeltrixMM2Hub and env.VeltrixMM2Hub.Destroy then pcall(env.VeltrixMM2Hub.Destroy) end
+if env.VeltrixMM2 and env.VeltrixMM2.Destroy then pcall(env.VeltrixMM2.Destroy) end
+
+local lp = Players.LocalPlayer
+local Gameplay = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Gameplay")
+local CoinCollected = Gameplay:WaitForChild("CoinCollected")
+local CoinsStarted = Gameplay:WaitForChild("CoinsStarted")
+
+local alive = true
+local conns = {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+local WindUIRef
+local function notify(text)
+    if WindUIRef then
+        local ok = pcall(function() WindUIRef:Notify({ Title = "Veltrix", Content = text, Duration = 4, Icon = "bell" }) end)
+        if ok then return end
+    end
+    pcall(function()
+        StarterGui:SetCore("SendNotification", { Title = "Veltrix Hub", Text = text, Duration = 4 })
+    end)
+end
+
+--==================================================================
+-- config
+--==================================================================
+local cfg = {
+    roleChams = false,
+    gunChams = false,
+    nameTags = false,
+    roleNotify = true,
+    autoGrabGun = false,
+    autoShoot = false,
+    shootKey = "Q",
+    killAura = false,
+    auraRange = 12,
+    farm = false,
+    farmMode = "Under",
+    autoThrow = false,
+    bombKey = "B",
+    bombClutch = false,
+    autoEquipBomb = false,
+    wallhop = false,
+    aimAssist = false,
+    aimStrength = 12,
+    aimFov = 70,
+    shootOnEquip = false,
+    bombType = "GoldBomb",
+    speed = 22,
+    resetWhenDone = true,
+    antiAfk = true,
+    autoRejoin = true,
+    autoExecute = true,
+    walkSpeed = 16,
+    jumpPower = 50,
+    noclip = false,
+    infJump = false,
+    hideName = false,
+}
+
+local canFile = writefile and readfile and isfile
+local function saveConfig()
+    if not canFile then return end
+    pcall(function()
+        if makefolder and isfolder and not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+    end)
+end
+local function loadConfig()
+if cfg.farmMode == "Tween" then cfg.farmMode = "Regular" end
+if cfg.shootKey == cfg.bombKey then cfg.bombKey = "B" end
+    if not canFile then return end
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+            for k, v in pairs(data) do
+                if cfg[k] ~= nil and type(cfg[k]) == type(v) then cfg[k] = v end
+            end
+        end
+    end)
+end
+loadConfig()
+
+--==================================================================
+-- game helpers
+--==================================================================
+local function getChar(plr)
+    plr = plr or lp
+    local char = plr.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hrp and hum and hum.Health > 0 then return char, hrp, hum end
+end
+
+local function findTool(plr, name)
+    local bp = plr:FindFirstChild("Backpack")
+    return (plr.Character and plr.Character:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+end
+
+local function getMap()
+    for _, m in ipairs(workspace:GetChildren()) do
+        local cc = m:FindFirstChild("CoinContainer")
+        if cc and m:IsA("Model") then return m, cc end
+    end
+end
+
+local function findGunDrop()
+    local map = getMap()
+    local drop = (map and map:FindFirstChild("GunDrop", true)) or workspace:FindFirstChild("GunDrop", true)
+    if drop and drop:IsA("BasePart") then return drop end
+    if drop and drop:IsA("Model") then return drop.PrimaryPart or drop:FindFirstChildWhichIsA("BasePart") end
+end
+
+local roles = { murderer = nil, sheriff = nil }
+local function updateRoles()
+    roles.murderer, roles.sheriff = nil, nil
+    for _, p in ipairs(Players:GetPlayers()) do
+        if findTool(p, "Knife") then roles.murderer = p end
+        if findTool(p, "Gun") then roles.sheriff = p end
+    end
+end
+
+local function roleOf(p)
+    if roles.murderer == p then return "Murderer" end
+    if roles.sheriff == p then return "Sheriff" end
+    return "Innocent"
+end
+
+local lobbyCF, lobbySize
+local function inLobby(pos)
+    local lobby = workspace:FindFirstChild("Lobby")
+    if not lobby then return false end
+    if not lobbyCF then
+        local ok, cf, size = pcall(lobby.GetBoundingBox, lobby)
+        if not ok then return false end
+        lobbyCF, lobbySize = cf, size
+    end
+    local rel = lobbyCF:PointToObjectSpace(pos)
+    return math.abs(rel.X) <= lobbySize.X / 2 + 10
+        and math.abs(rel.Z) <= lobbySize.Z / 2 + 10
+        and math.abs(rel.Y) <= lobbySize.Y / 2 + 30
+end
+
+--==================================================================
+-- UI (WindUI)
+--==================================================================
+local function new(class, props, children)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    for _, ch in ipairs(children or {}) do ch.Parent = o end
+    return o
+end
+
+local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
+local fxFolder = new("Folder", { Name = "VX_fx" })
+fxFolder.Parent = guiParent
+
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+WindUIRef = WindUI
+
+local saveQueued = false
+local function saveSoon()
+    if saveQueued then return end
+    saveQueued = true
+    task.delay(0.6, function()
+        saveQueued = false
+        saveConfig()
+    end)
+end
+
+--==================================================================
+-- features: chams + info
+--==================================================================
+local roleColor = {
+    Murderer = Color3.fromRGB(235, 64, 64),
+    Sheriff = Color3.fromRGB(64, 140, 255),
+    Innocent = Color3.fromRGB(70, 210, 110),
+}
+
+local chams = {}
+local tags = {}
+local gunCham
+
+local function clearVisuals()
+    for _, h in pairs(chams) do pcall(function() h:Destroy() end) end
+    for _, b in pairs(tags) do pcall(function() b:Destroy() end) end
+    table.clear(chams)
+    table.clear(tags)
+    if gunCham then pcall(function() gunCham:Destroy() end) gunCham = nil end
+end
+
+local function updateVisuals()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local char = p.Character
+            local role = roleOf(p)
+            local col = roleColor[role]
+            -- chams
+            if cfg.roleChams and char then
+                local h = chams[p]
+                if not h or h.Parent ~= fxFolder then
+                    h = new("Highlight", { FillTransparency = 0.55, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop })
+                    h.Parent = fxFolder
+                    chams[p] = h
+                end
+                h.Adornee = char
+                h.FillColor, h.OutlineColor = col, col
+            elseif chams[p] then
+                chams[p]:Destroy()
+                chams[p] = nil
+            end
+            -- name tags
+            local head = char and char:FindFirstChild("Head")
+            if cfg.nameTags and head then
+                local b = tags[p]
+                if not b or b.Parent ~= fxFolder then
+                    b = new("BillboardGui", { Size = UDim2.fromOffset(160, 34), StudsOffset = Vector3.new(0, 2.6, 0), AlwaysOnTop = true, LightInfluence = 0 })
+                    new("TextLabel", {
+                        Name = "L", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+                        TextSize = 12, TextStrokeTransparency = 0.4, RichText = true, Parent = b,
+                    })
+                    b.Parent = fxFolder
+                    tags[p] = b
+                end
+                b.Adornee = head
+                local _, myHrp = getChar()
+                local dist = myHrp and math.floor((myHrp.Position - head.Position).Magnitude) or 0
+                b.L.TextColor3 = col
+                b.L.Text = ("%s\n<font size='10'>%s · %dm</font>"):format(p.DisplayName, role, dist)
+            elseif tags[p] then
+                tags[p]:Destroy()
+                tags[p] = nil
+            end
+        end
+    end
+    for p, h in pairs(chams) do if not p.Parent then h:Destroy() chams[p] = nil end end
+    for p, b in pairs(tags) do if not p.Parent then b:Destroy() tags[p] = nil end end
+
+    local drop = cfg.gunChams and findGunDrop()
+    if drop then
+        if not gunCham or gunCham.Parent ~= fxFolder then
+            gunCham = new("Highlight", {
+                FillColor = Color3.fromRGB(255, 214, 64), OutlineColor = Color3.fromRGB(255, 214, 64),
+                FillTransparency = 0.3, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+            })
+            gunCham.Parent = fxFolder
+        end
+        gunCham.Adornee = drop
+    elseif gunCham then
+        gunCham:Destroy()
+        gunCham = nil
+    end
+end
+
+--==================================================================
+-- features: gun
+--==================================================================
+local function predictPos(hrp)
+    local v = hrp.AssemblyLinearVelocity
+    return hrp.Position + Vector3.new(v.X, math.clamp(v.Y, -20, 20), v.Z) * 0.12
+end
+
+local lastShot = 0
+local function shootMurderer()
+    updateRoles()
+    local m = roles.murderer
+    if not m or m == lp then return false, "no murderer" end
+    local _, mHrp = getChar(m)
+    local char, hrp, hum = getChar()
+    if not mHrp or not char then return false, "not alive" end
+    local gun = findTool(lp, "Gun")
+    if not gun then return false, "you don't have the gun" end
+    if gun.Parent ~= char then hum:EquipTool(gun) task.wait(0.1) end
+    local att = hrp:FindFirstChild("GunRaycastAttachment")
+    local origin = att and att.WorldCFrame or hrp.CFrame
+    local shoot = gun:FindFirstChild("Shoot")
+    if not shoot then return false, "no shoot remote" end
+    shoot:FireServer(origin, CFrame.new(predictPos(mHrp)))
+    lastShot = os.clock()
+    return true
+end
+
+local function hasLineOfSight(fromPos, target)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { lp.Character, target.Parent }
+    return workspace:Raycast(fromPos, target.Position - fromPos, params) == nil
+end
+
+local grabbing = false
+local function grabGun()
+    if grabbing then return end
+    local drop = findGunDrop()
+    local char, hrp = getChar()
+    if not drop or not char then return false end
+    if findTool(lp, "Knife") then return false end
+    grabbing = true
+    local back = hrp.CFrame
+    hrp.CFrame = drop.CFrame
+    if firetouchinterest then
+        pcall(firetouchinterest, hrp, drop, 0)
+        task.wait()
+        pcall(firetouchinterest, hrp, drop, 1)
+    end
+    local t0 = os.clock()
+    while drop.Parent and os.clock() - t0 < 0.6 do task.wait() hrp.CFrame = drop.CFrame end
+    hrp.CFrame = back
+    grabbing = false
+    return not drop.Parent
+end
+
+--==================================================================
+-- features: knife
+--==================================================================
+local lastStab = 0
+local function stab(targetPart)
+    local char, _, hum = getChar()
+    local knife = findTool(lp, "Knife")
+    if not char or not knife then return false end
+    if knife.Parent ~= char then hum:EquipTool(knife) task.wait(0.05) end
+    local events = knife:FindFirstChild("Events")
+    if not events then return false end
+    if os.clock() - lastStab < 0.9 then return false end
+    lastStab = os.clock()
+    events.KnifeStabbed:FireServer()
+    task.wait(0.05)
+    events.HandleTouched:FireServer(targetPart)
+    return true
+end
+
+local killingAll = false
+local function killAll()
+    if killingAll then return end
+    if not findTool(lp, "Knife") then notify("You're not the murderer") return end
+    killingAll = true
+    local _, hrp = getChar()
+    local back = hrp and hrp.CFrame
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp and alive then
+            local _, tHrp = getChar(p)
+            local _, myHrp = getChar()
+            if tHrp and myHrp and not inLobby(tHrp.Position) then
+                local t0 = os.clock()
+                while os.clock() - t0 < 2.5 do
+                    _, tHrp = getChar(p)
+                    _, myHrp = getChar()
+                    if not tHrp or not myHrp then break end
+                    myHrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 1.8)
+                    stab(tHrp)
+                    task.wait(0.1)
+                end
+            end
+        end
+    end
+    local _, myHrp = getChar()
+    if back and myHrp then myHrp.CFrame = back end
+    killingAll = false
+end
+
+
+local function nearestTarget(maxDist, needSight)
+    local _, hrp = getChar()
+    if not hrp then return end
+    local best, bestD
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local _, tHrp = getChar(p)
+            if tHrp and not inLobby(tHrp.Position) then
+                local d = (tHrp.Position - hrp.Position).Magnitude
+                if d <= maxDist and (not bestD or d < bestD) then
+                    local head = lp.Character and lp.Character:FindFirstChild("Head")
+                    if not needSight or (head and hasLineOfSight(head.Position, tHrp)) then
+                        best, bestD = tHrp, d
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local lastThrow = 0
+local function throwKnifeAt(tHrp)
+    local char, hrp, hum = getChar()
+    local knife = findTool(lp, "Knife")
+    if not char or not knife or not tHrp then return false end
+    local cd = (tonumber(knife:GetAttribute("ThrowSpeed")) or 1) * 2 + 0.25
+    if os.clock() - lastThrow < cd then return false end
+    if knife.Parent ~= char then hum:EquipTool(knife) task.wait(0.05) end
+    local events, handle = knife:FindFirstChild("Events"), knife:FindFirstChild("Handle")
+    if not events or not handle then return false end
+    lastThrow = os.clock()
+    local dist = (tHrp.Position - hrp.Position).Magnitude
+    local lead = math.clamp(dist / 140, 0.05, 0.45)
+    local v = tHrp.AssemblyLinearVelocity
+    local aim = tHrp.Position + Vector3.new(v.X, 0, v.Z) * lead
+    events.KnifeThrown:FireServer(handle.CFrame, CFrame.new(aim))
+    return true
+end
+
+local function getBomb(char)
+    local toys = lp.Backpack:FindFirstChild("Toys")
+    local order = cfg.bombType == "FakeBomb" and { "FakeBomb", "GoldBomb" } or { "GoldBomb", "FakeBomb" }
+    for _, name in ipairs(order) do
+        local b = (toys and toys:FindFirstChild(name)) or lp.Backpack:FindFirstChild(name) or (char and char:FindFirstChild(name))
+        if b and b:FindFirstChild("Remote") then return b, toys end
+    end
+end
+
+local lastBomb = 0
+local function bombJump()
+    local char, hrp, hum = getChar()
+    if not char or os.clock() - lastBomb < 1.5 then return end
+    lastBomb = os.clock()
+    local fb, toys = getBomb(char)
+    if fb then
+        local prev = char:FindFirstChildOfClass("Tool")
+        hum:EquipTool(fb)
+        pcall(function() fb.Remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 3, 0)), 50) end)
+        task.delay(0.15, function()
+            if cfg.autoEquipBomb then return end
+            pcall(function() hum:UnequipTools() end)
+            if toys and fb.Parent ~= toys then pcall(function() fb.Parent = toys end) end
+            if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
+        end)
+    end
+    local look = hrp.CFrame.LookVector * Vector3.new(1, 0, 1)
+    hrp.AssemblyLinearVelocity = Vector3.new(look.X * 32, 82, look.Z * 32)
+end
+
+
+-- auto wallhop (humanized): hold Space against a wall
+local whBusy, whNext = false, 0
+local whParams = RaycastParams.new()
+whParams.FilterType = Enum.RaycastFilterType.Exclude
+whParams.IgnoreWater = true
+
+local function whRand(a, b) return a + math.random() * (b - a) end
+
+local function whFindWall(char, hrp, hum)
+    whParams.FilterDescendantsInstances = { char }
+    local dirs = {}
+    local look = hrp.CFrame.LookVector * Vector3.new(1, 0, 1)
+    if look.Magnitude > 0.01 then table.insert(dirs, look.Unit) end
+    local md = hum.MoveDirection * Vector3.new(1, 0, 1)
+    if md.Magnitude > 0.01 then table.insert(dirs, md.Unit) end
+    local camLook = workspace.CurrentCamera.CFrame.LookVector * Vector3.new(1, 0, 1)
+    if camLook.Magnitude > 0.01 then table.insert(dirs, camLook.Unit) end
+    for _, d in ipairs(dirs) do
+        for _, yOff in ipairs({ -1.2, 0, 1.2 }) do
+            local hit = workspace:Raycast(hrp.Position + Vector3.new(0, yOff, 0), d * 2.4, whParams)
+            if hit and hit.Instance and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.35 then return hit end
+        end
+    end
+end
+
+local function whTurn(hrp, totalDeg, frames, locked)
+    local done = 0
+    for i = 1, frames do
+        local target = totalDeg * (1 - (1 - i / frames) ^ 3)
+        local step = target - done
+        done = target
+        local cam = workspace.CurrentCamera
+        cam.CFrame = cam.CFrame * CFrame.Angles(0, math.rad(step), 0)
+        if not locked and hrp.Parent then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(step), 0) end
+        RunService.RenderStepped:Wait()
+    end
+end
+
+local function whJumpVelocity(hum)
+    if hum.UseJumpPower then return hum.JumpPower end
+    return math.sqrt(2 * workspace.Gravity * hum.JumpHeight)
+end
+
+local function whHop(hrp, hum, wall)
+    whBusy = true
+    local look = workspace.CurrentCamera.CFrame.LookVector * Vector3.new(1, 0, 1)
+    local n = wall.Normal * Vector3.new(1, 0, 1)
+    local sign = ((look:Cross(n)).Y >= 0) and -1 or 1
+    local angle = whRand(35, 48)
+    local locked = UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+    task.wait(whRand(0.005, 0.03))
+    if hrp.Parent and hum.Health > 0 then
+        whTurn(hrp, sign * angle, math.random(2, 3), locked)
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        RunService.Heartbeat:Wait()
+        if hrp.Parent and hrp.AssemblyLinearVelocity.Y < whJumpVelocity(hum) * 0.6 then
+            local v = hrp.AssemblyLinearVelocity
+            hrp.AssemblyLinearVelocity = Vector3.new(v.X, whJumpVelocity(hum), v.Z)
+        end
+        task.wait(whRand(0.03, 0.07))
+        whTurn(hrp, -sign * angle * whRand(0.9, 1.0), math.random(3, 5), locked)
+    end
+    whNext = os.clock() + whRand(0.18, 0.26)
+    whBusy = false
+end
+
+connect(RunService.Heartbeat, function()
+    if not cfg.wallhop or whBusy or os.clock() < whNext then return end
+    if not UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:GetFocusedTextBox() then return end
+    local char, hrp, hum = getChar()
+    if not char or hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+    if hrp.AssemblyLinearVelocity.Y > 6 then return end
+    local wall = whFindWall(char, hrp, hum)
+    if wall then task.spawn(whHop, hrp, hum, wall) end
+end)
+
+
+-- aim assist: soft camera pull toward the target while a weapon is out
+local function aimTarget()
+    updateRoles()
+    local _, hrp = getChar()
+    if not hrp then return end
+    if findTool(lp, "Gun") then
+        local m = roles.murderer
+        if m and m ~= lp then
+            local _, mHrp = getChar(m)
+            return mHrp
+        end
+    elseif findTool(lp, "Knife") then
+        return nearestTarget(150, true)
+    end
+end
+
+connect(RunService.RenderStepped, function(dt)
+    if not cfg.aimAssist then return end
+    local char = lp.Character
+    if not char then return end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not tool or (tool.Name ~= "Gun" and tool.Name ~= "Knife") then return end
+    local target = aimTarget()
+    if not target then return end
+    local cam = workspace.CurrentCamera
+    local aimPos = predictPos(target) + Vector3.new(0, 1.2, 0)
+    local dir = aimPos - cam.CFrame.Position
+    if dir.Magnitude < 1 then return end
+    local angle = math.deg(math.acos(math.clamp(cam.CFrame.LookVector:Dot(dir.Unit), -1, 1)))
+    if angle > cfg.aimFov then return end
+    -- strength 1..30 -> fraction of the gap closed per 60fps frame; low values leave room to flick for trickshots
+    local alpha = 1 - (1 - cfg.aimStrength / 100) ^ (math.min(dt, 0.1) * 60)
+    cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aimPos), alpha)
+end)
+
+-- shoot the murderer the moment the gun comes out
+local function watchGun(char)
+    connect(char.ChildAdded, function(child)
+        if cfg.shootOnEquip and child:IsA("Tool") and child.Name == "Gun" then
+            task.wait(0.06)
+            local ok = shootMurderer()
+            if not ok then
+                task.wait(0.15)
+                shootMurderer()
+            end
+        end
+    end)
+end
+if lp.Character then watchGun(lp.Character) end
+connect(lp.CharacterAdded, watchGun)
+
+--==================================================================
+-- features: coin farm
+--==================================================================
+local fullBags, bagCount = {}, {}
+local currentTween
+
+local function coinUsable(coin)
+    if not coin or not coin.Parent or not coin:IsA("BasePart") then return false end
+    if coin:GetAttribute("Collected") then return false end
+    if not coin:FindFirstChildOfClass("TouchTransmitter") then return false end
+    local id = coin:GetAttribute("CoinID")
+    if id and fullBags[id] then return false end
+    return true
+end
+
+local function nearestCoin(cc, pos)
+    local best, bestDist
+    for _, coin in ipairs(cc:GetChildren()) do
+        if coinUsable(coin) then
+            local d = (coin.Position - pos).Magnitude
+            if not bestDist or d < bestDist then best, bestDist = coin, d end
+        end
+    end
+    return best
+end
+
+local function anyUsable(cc)
+    for _, coin in ipairs(cc:GetChildren()) do if coinUsable(coin) then return true end end
+    return false
+end
+
+local function stopTween()
+    if currentTween then pcall(function() currentTween:Cancel() end) currentTween = nil end
+end
+
+local function tweenTo(hrp, coin, pos)
+    pos = pos or coin.Position
+    local dist = (hrp.Position - pos).Magnitude
+    local t = math.max(dist / math.max(cfg.speed, 1), 0.05)
+    stopTween()
+    local tw = TweenService:Create(hrp, TweenInfo.new(t, Enum.EasingStyle.Linear), { CFrame = CFrame.new(pos) })
+    currentTween = tw
+    tw:Play()
+    local started = os.clock()
+    while alive and cfg.farm and tw.PlaybackState == Enum.PlaybackState.Playing do
+        if not coinUsable(coin) or not hrp.Parent then stopTween() return end
+        if os.clock() - started > t + 2 then break end
+        task.wait()
+    end
+    currentTween = nil
+end
+
+connect(CoinCollected.OnClientEvent, function(coinId, current, max)
+    if type(coinId) ~= "string" then return end
+    bagCount[coinId] = current
+    if type(current) == "number" and type(max) == "number" and max <= current then fullBags[coinId] = true end
+end)
+connect(CoinsStarted.OnClientEvent, function()
+    table.clear(fullBags)
+    table.clear(bagCount)
+end)
+
+local farming = false
+local UNDER_DEPTH = 9
+task.spawn(function()
+    while alive do
+        if not cfg.farm then
+            stopTween()
+            farming = false
+            task.wait(0.25)
+        else
+            local map, cc = getMap()
+            local char, hrp, hum = getChar()
+            if not map or not char or inLobby(hrp.Position) then
+                farming = false
+                task.wait(0.5)
+            else
+                local coin = nearestCoin(cc, hrp.Position)
+                if coin then
+                    farming = true
+                    local under = cfg.farmMode == "Under"
+                    if cfg.farmMode == "CFrame" then
+                        hrp.CFrame = CFrame.new(coin.Position)
+                        task.wait(0.12 + math.random() * 0.1)
+                    elseif under then
+                        -- travel below the map, pop up only to touch the coin
+                        if hrp.Position.Y > coin.Position.Y - UNDER_DEPTH + 1 then
+                            hrp.CFrame = CFrame.new(hrp.Position.X, coin.Position.Y - UNDER_DEPTH, hrp.Position.Z)
+                        end
+                        tweenTo(hrp, coin, coin.Position - Vector3.new(0, UNDER_DEPTH, 0))
+                        if coinUsable(coin) and hrp.Parent then hrp.CFrame = CFrame.new(coin.Position) end
+                    else
+                        tweenTo(hrp, coin)
+                    end
+                    local waited = 0
+                    while coinUsable(coin) and waited < 0.4 do task.wait(0.05) waited += 0.05 end
+                    if coinUsable(coin) and firetouchinterest and hrp.Parent then
+                        pcall(firetouchinterest, hrp, coin, 0)
+                        task.wait()
+                        pcall(firetouchinterest, hrp, coin, 1)
+                        task.wait(0.1)
+                    end
+                    if under and hrp.Parent then
+                        hrp.CFrame = CFrame.new(hrp.Position - Vector3.new(0, UNDER_DEPTH, 0))
+                    end
+                else
+                    stopTween()
+                    farming = false
+                    if cfg.resetWhenDone and next(bagCount) ~= nil and not anyUsable(cc) then
+                        notify((next(fullBags) ~= nil and "Bag full" or "No coins left") .. " - resetting")
+                        hum.Health = 0
+                        task.wait(3)
+                    else
+                        task.wait(0.3)
+                    end
+                end
+            end
+        end
+    end
+end)
+
+--==================================================================
+-- features: player
+--==================================================================
+connect(RunService.Stepped, function()
+    local char = lp.Character
+    if not char then return end
+    if (cfg.farm and farming) or cfg.noclip or killingAll then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+        end
+    end
+    if cfg.farm and farming then
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
+    end
+end)
+
+connect(UserInputService.JumpRequest, function()
+    if not cfg.infJump then return end
+    local _, _, hum = getChar()
+    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+local function applyMovement()
+    local _, _, hum = getChar()
+    if not hum then return end
+    if cfg.walkSpeed ~= 16 then hum.WalkSpeed = cfg.walkSpeed end
+    if cfg.jumpPower ~= 50 then
+        hum.UseJumpPower = true
+        hum.JumpPower = cfg.jumpPower
+    end
+end
+
+--==================================================================
+-- anti afk / rejoin / auto execute
+--==================================================================
+connect(lp.Idled, function()
+    if not cfg.antiAfk then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end)
+
+local queueTeleport = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport) or queueonteleport
+local queued = false
+local function queueSelf()
+    if queued or not cfg.autoExecute or not queueTeleport then return end
+    queued = true
+    pcall(queueTeleport, ('loadstring(game:HttpGet("%s"))()'):format(SCRIPT_URL))
+end
+connect(lp.OnTeleport, function(state)
+    if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress then queueSelf() end
+end)
+
+local rejoining = false
+local function rejoin()
+    if rejoining then return end
+    rejoining = true
+    saveConfig()
+    queueSelf()
+    task.spawn(function()
+        for _ = 1, 20 do
+            pcall(function()
+                if #Players:GetPlayers() <= 1 then
+                    TeleportService:Teleport(game.PlaceId, lp)
+                else
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, lp)
+                end
+            end)
+            task.wait(8)
+            pcall(function() TeleportService:Teleport(game.PlaceId, lp) end)
+            task.wait(8)
+        end
+    end)
+end
+
+local function serverHop()
+    saveConfig()
+    queueSelf()
+    local ok, body = pcall(game.HttpGet, game, ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId))
+    if ok then
+        local data = HttpService:JSONDecode(body)
+        for _, s in ipairs(data.data or {}) do
+            if s.id ~= game.JobId and s.playing < s.maxPlayers then
+                pcall(TeleportService.TeleportToPlaceInstance, TeleportService, game.PlaceId, s.id, lp)
+                return
+            end
+        end
+    end
+    TeleportService:Teleport(game.PlaceId, lp)
+end
+
+connect(GuiService.ErrorMessageChanged, function(msg)
+    if cfg.autoRejoin and msg and msg ~= "" then rejoin() end
+end)
+pcall(function()
+    local overlay = game:GetService("CoreGui"):WaitForChild("RobloxPromptGui", 5):WaitForChild("promptOverlay", 5)
+    if overlay then
+        connect(overlay.ChildAdded, function(child)
+            if cfg.autoRejoin and child.Name == "ErrorPrompt" then rejoin() end
+        end)
+    end
+end)
+connect(TeleportService.TeleportInitFailed, function(player)
+    if player == lp and rejoining then
+        task.wait(3)
+        pcall(function() TeleportService:Teleport(game.PlaceId, lp) end)
+    end
+end)
+
+--==================================================================
+-- build tabs
+--==================================================================
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix MMV",
+    Author = "by ZVLQRXS",
+    Icon = "ghost",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(560, 420),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 170,
+    ToggleKey = Enum.KeyCode.RightShift,
+    User = { Enabled = false },
+    OpenButton = {
+        Title = "Veltrix",
+        Enabled = true,
+        Draggable = true,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+    },
+})
+Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+
+local function Toggle(tab, title, desc, flag, cb)
+    return tab:Toggle({
+        Title = title,
+        Desc = desc,
+        Value = cfg[flag],
+        Callback = function(v)
+            cfg[flag] = v
+            saveSoon()
+            if cb then cb(v) end
+        end,
+    })
+end
+
+local function Button(tab, title, desc, icon, cb)
+    return tab:Button({ Title = title, Desc = desc, Icon = icon, Callback = function() task.spawn(cb) end })
+end
+
+local function Slider(tab, title, desc, flag, min, max, cb)
+    return tab:Slider({
+        Title = title,
+        Desc = desc,
+        Step = 1,
+        Value = { Min = min, Max = max, Default = cfg[flag] },
+        Callback = function(v)
+            v = tonumber(v)
+            if not v then return end
+            cfg[flag] = v
+            saveSoon()
+            if cb then cb(v) end
+        end,
+    })
+end
+
+local function Dropdown(tab, title, desc, flag, values, cb)
+    return tab:Dropdown({
+        Title = title,
+        Desc = desc,
+        Values = values,
+        Value = cfg[flag],
+        Callback = function(v)
+            if type(v) == "table" then v = v[1] end
+            if not v then return end
+            cfg[flag] = v
+            saveSoon()
+            if cb then cb(v) end
+        end,
+    })
+end
+
+-- Main
+local TMain = Window:Tab({ Title = "Main", Icon = "zap" })
+local infoPara = TMain:Paragraph({ Title = "Round Info", Desc = "Waiting for a round..." })
+local lastInfo
+local function setInfo(text)
+    if text ~= lastInfo then
+        lastInfo = text
+        pcall(function() infoPara:SetDesc(text) end)
+    end
+end
+Toggle(TMain, "Role Notify", "Tells you the Murderer and Sheriff when a round starts.", "roleNotify")
+Button(TMain, "Copy Discord", "Copies the Veltrix Discord invite.", "copy", function()
+    if setclipboard then pcall(setclipboard, DISCORD_INVITE) notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
+end)
+
+-- Combat
+local TCombat = Window:Tab({ Title = "Combat", Icon = "sword" })
+TCombat:Section({ Title = "Sheriff" })
+Button(TCombat, "Shoot Murderer", "Fires at the Murderer with movement prediction.", "crosshair", function()
+    local ok, why = shootMurderer()
+    if not ok then notify("Can't shoot: " .. tostring(why)) end
+end)
+Toggle(TCombat, "Auto Shoot", "Shoots the Murderer when you hold the gun and can see them.", "autoShoot")
+Dropdown(TCombat, "Shoot Key", "Press to shoot the Murderer.", "shootKey", { "Q", "E", "F" })
+Toggle(TCombat, "Shoot On Equip", "Pull out the gun and it instantly fires at the Murderer.", "shootOnEquip")
+TCombat:Section({ Title = "Aim Assist" })
+Toggle(TCombat, "Aim Assist", "Soft camera pull to the target while your gun or knife is out.", "aimAssist")
+Slider(TCombat, "Strength", "Low keeps trickshots possible. High is a hard lock.", "aimStrength", 1, 30)
+Slider(TCombat, "FOV", "Only pulls when the target is within this many degrees.", "aimFov", 10, 180)
+TCombat:Section({ Title = "Murderer" })
+Button(TCombat, "Kill All", "Teleports behind every player and stabs.", "skull", killAll)
+Toggle(TCombat, "Kill Aura", "Stabs anyone inside the range.", "killAura")
+Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 20)
+Toggle(TCombat, "Auto Throw Knife", "Throws at the closest player you can see, leading their movement.", "autoThrow")
+Button(TCombat, "Throw Knife", "Throws at the closest visible player once.", "send", function()
+    local t = nearestTarget(150, true)
+    if not t then notify("No target in sight") return end
+    if not throwKnifeAt(t) then notify("Knife not ready") end
+end)
+
+-- Teleport
+local TTp = Window:Tab({ Title = "Teleport", Icon = "map-pin" })
+Button(TTp, "Grab Gun", "Teleports to the dropped gun and back.", "hand", function()
+    if not findGunDrop() then notify("No gun on the floor") return end
+    if grabGun() then notify("Got the gun") end
+end)
+Toggle(TTp, "Auto Grab Gun", "Grabs the gun as soon as the Sheriff drops it.", "autoGrabGun")
+Button(TTp, "Lobby", "Teleport to the lobby.", "home", function()
+    local _, hrp = getChar()
+    local lobby = workspace:FindFirstChild("Lobby")
+    if hrp and lobby then hrp.CFrame = lobby:GetBoundingBox() + Vector3.new(0, 5, 0) end
+end)
+Button(TTp, "Map", "Teleport onto the current map.", "map", function()
+    local map = getMap()
+    local _, hrp = getChar()
+    if map and hrp then
+        local spawns = map:FindFirstChild("Spawns")
+        local s = spawns and spawns:FindFirstChildWhichIsA("BasePart")
+        hrp.CFrame = (s and s.CFrame or map:GetBoundingBox()) + Vector3.new(0, 4, 0)
+    else
+        notify("No map loaded")
+    end
+end)
+Button(TTp, "Sheriff", "Teleport to whoever has the gun.", "shield", function()
+    updateRoles()
+    local tHrp = roles.sheriff and select(2, getChar(roles.sheriff))
+    local _, hrp = getChar()
+    if tHrp and hrp and roles.sheriff ~= lp then hrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 3) else notify("No Sheriff found") end
+end)
+
+-- Visuals
+local TVis = Window:Tab({ Title = "Visuals", Icon = "eye" })
+Toggle(TVis, "Chams", "Murderer red, Sheriff blue, Innocents green.", "roleChams", function(v) if not v then for p, h in pairs(chams) do h:Destroy() chams[p] = nil end end end)
+Toggle(TVis, "Gun Chams", "Shows the dropped gun in yellow.", "gunChams")
+Toggle(TVis, "Name Tags", "Name, role and distance over every player.", "nameTags", function(v) if not v then for p, b in pairs(tags) do b:Destroy() tags[p] = nil end end end)
+
+-- Auto Farm
+local TFarm = Window:Tab({ Title = "Auto Farm", Icon = "star" })
+local bagPara = TFarm:Paragraph({ Title = "Coin Bag", Desc = "No coins collected this round yet." })
+local lastBag
+local function setFarmInfo(text)
+    if text ~= lastBag then
+        lastBag = text
+        pcall(function() bagPara:SetDesc(text) end)
+    end
+end
+Toggle(TFarm, "Auto Farm Coins", "Collects every coin it can reach each round.", "farm", function(v) if not v then stopTween() end end)
+Dropdown(TFarm, "Movement", "Under travels below the map so the Murderer can't reach you.", "farmMode", { "Regular", "Under", "CFrame" })
+Slider(TFarm, "Tween Speed", "Studs per second.", "speed", 10, 30)
+Toggle(TFarm, "Reset When Done", "Resets when your bag is full or no coins are left.", "resetWhenDone")
+
+-- Local
+local TLocal = Window:Tab({ Title = "Local", Icon = "user" })
+Slider(TLocal, "WalkSpeed", nil, "walkSpeed", 16, 60, function() applyMovement() end)
+Slider(TLocal, "JumpPower", nil, "jumpPower", 50, 150, function() applyMovement() end)
+Toggle(TLocal, "Noclip", "Walk through walls.", "noclip")
+Toggle(TLocal, "Infinite Jump", "Jump again in mid-air.", "infJump")
+Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized camera flicks, every hop lands.", "wallhop")
+TLocal:Section({ Title = "Bomb Jump" })
+Button(TLocal, "Bomb Jump", "Throws your bomb at your feet and launches you.", "bomb", bombJump)
+Dropdown(TLocal, "Bomb", "Which bomb toy to use.", "bombType", { "GoldBomb", "FakeBomb" })
+Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
+Toggle(TLocal, "Auto Equip Bomb", "Keeps your bomb in hand when you're holding nothing else.", "autoEquipBomb")
+Toggle(TLocal, "Bomb Clutch", "Bomb jumps away when the Murderer gets close.", "bombClutch")
+
+-- Misc
+local TMisc = Window:Tab({ Title = "Misc", Icon = "settings-2" })
+Toggle(TMisc, "Anti AFK", "Stops Roblox kicking you for being idle.", "antiAfk")
+Toggle(TMisc, "Auto Rejoin", "Rejoins when you're kicked or disconnected.", "autoRejoin")
+Toggle(TMisc, "Auto Execute", "Loads Veltrix again after every rejoin or teleport.", "autoExecute", function(v) if v then queueSelf() end end)
+Button(TMisc, "Rejoin", "Rejoin this server.", "rotate-cw", function() saveConfig() queueSelf() TeleportService:Teleport(game.PlaceId, lp) end)
+Button(TMisc, "Server Hop", "Join a different server.", "shuffle", serverHop)
+
+-- Config
+local TConfig = Window:Tab({ Title = "Config", Icon = "save" })
+Button(TConfig, "Save Config", "Saves every setting to VeltrixHub/MMVHub.json.", "check", function() saveConfig() notify("Config saved") end)
+Button(TConfig, "Reset Config", "Deletes your saved settings. Takes effect next load.", "trash-2", function()
+    pcall(function() if delfile and isfile and isfile(CONFIG_FILE) then delfile(CONFIG_FILE) end end)
+    notify("Config reset - re-run the script")
+end)
+Button(TConfig, "Unload", "Turns everything off and closes Veltrix.", "power", function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end)
+
+pcall(function() Window:SelectTab(1) end)
+pcall(function() Window:OnDestroy(function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end) end)
+
+-- closing the window only hides it: swap WindUI's destroy-X for a hide-X
+pcall(function() Window:DisableTopbarButtons({ "Close" }) end)
+pcall(function() Window:CreateTopbarButton("Hide", "x", function() Window:Close() end, 999) end)
+
+-- "Open Menu" pill at the top of the screen while the menu is hidden
+local openGui = new("ScreenGui", { Name = "VX_open", ResetOnSpawn = false, DisplayOrder = 1000, IgnoreGuiInset = true })
+openGui.Parent = guiParent
+local openBtn = new("TextButton", {
+    AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0, 10),
+    Size = UDim2.fromOffset(138, 34),
+    BackgroundColor3 = Color3.fromRGB(24, 18, 26),
+    BackgroundTransparency = 0.1,
+    AutoButtonColor = false,
+    Text = "Open Menu",
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    TextColor3 = Color3.fromRGB(240, 236, 242),
+    Visible = false,
+    Parent = openGui,
+}, {
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }),
+    new("UIStroke", { Color = Color3.fromRGB(236, 72, 153), Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }),
+})
+openBtn.MouseButton1Click:Connect(function()
+    openBtn.Visible = false
+    pcall(function() Window:Open() end)
+end)
+pcall(function() Window:OnClose(function() openBtn.Visible = true end) end)
+pcall(function() Window:OnOpen(function() openBtn.Visible = false end) end)
+
+--==================================================================
+-- loops
+--==================================================================
+local lastMurderer
+connect(UserInputService.InputBegan, function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode[cfg.bombKey] then task.spawn(bombJump) return end
+    if input.KeyCode == Enum.KeyCode[cfg.shootKey] then
+        local ok, why = shootMurderer()
+        if not ok and why ~= "you don't have the gun" then notify("Can't shoot: " .. tostring(why)) end
+    end
+end)
+
+connect(lp.CharacterAdded, function(char)
+    char:WaitForChild("Humanoid", 5)
+    task.wait(0.5)
+    applyMovement()
+end)
+
+task.spawn(function()
+    while alive do
+        updateRoles()
+        local ok = pcall(updateVisuals)
+
+        -- info cards
+        local m, s = roles.murderer, roles.sheriff
+        local drop = findGunDrop()
+        setInfo(("<font color='#eb4040'>Murderer</font>  %s\n<font color='#408cff'>Sheriff</font>  %s\n<font color='#ffd640'>Gun</font>  %s"):format(
+            m and m.DisplayName or "—", s and s.DisplayName or (drop and "dropped" or "—"), drop and "on the floor" or "not dropped"))
+        local bagText = {}
+        for id, n in pairs(bagCount) do table.insert(bagText, ("%s: %s%s"):format(id, tostring(n), fullBags[id] and " (full)" or "")) end
+        setFarmInfo(#bagText > 0 and table.concat(bagText, "\n") or "No coins collected this round yet.")
+
+        -- role notify
+        if cfg.roleNotify and m and m ~= lastMurderer then
+            notify(("Murderer: %s | Sheriff: %s"):format(m.DisplayName, s and s.DisplayName or "?"))
+        end
+        lastMurderer = m
+
+        -- auto grab gun
+        if cfg.autoGrabGun and drop and not grabbing and not findTool(lp, "Knife") and not findTool(lp, "Gun") then
+            local _, hrp = getChar()
+            if hrp and not inLobby(hrp.Position) then task.spawn(grabGun) end
+        end
+
+        -- auto shoot
+        if cfg.autoShoot and m and m ~= lp and findTool(lp, "Gun") and os.clock() - lastShot > 1.2 then
+            local _, mHrp = getChar(m)
+            local char, hrp = getChar()
+            if mHrp and char and not inLobby(mHrp.Position) then
+                local head = char:FindFirstChild("Head")
+                if head and hasLineOfSight(head.Position, mHrp) then task.spawn(shootMurderer) end
+            end
+        end
+
+        -- auto throw knife
+        if cfg.autoThrow and findTool(lp, "Knife") and not killingAll then
+            local t = nearestTarget(120, true)
+            if t then task.spawn(throwKnifeAt, t) end
+        end
+
+        -- bomb clutch: launch away when the murderer gets close
+        if cfg.bombClutch and m and m ~= lp then
+            local _, mHrp = getChar(m)
+            local _, hrp = getChar()
+            if mHrp and hrp and not inLobby(hrp.Position) and (mHrp.Position - hrp.Position).Magnitude <= 11 then
+                task.spawn(bombJump)
+            end
+        end
+
+        -- auto equip bomb (only when nothing else is in hand)
+        if cfg.autoEquipBomb then
+            local char, hrp, hum = getChar()
+            if char and not char:FindFirstChildOfClass("Tool") then
+                local fb = getBomb()
+                if fb and fb.Parent ~= char then pcall(hum.EquipTool, hum, fb) end
+            end
+        end
+
+        -- kill aura
+        if cfg.killAura and findTool(lp, "Knife") then
+            local _, hrp = getChar()
+            if hrp then
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= lp then
+                        local _, tHrp = getChar(p)
+                        if tHrp and (tHrp.Position - hrp.Position).Magnitude <= cfg.auraRange then
+                            task.spawn(stab, tHrp)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+
+        -- keep movement settings applied
+        local _, _, hum = getChar()
+        if hum then
+            if cfg.walkSpeed ~= 16 and hum.WalkSpeed ~= cfg.walkSpeed and hum.WalkSpeed > 0 then hum.WalkSpeed = cfg.walkSpeed end
+        end
+
+        task.wait(0.25)
+    end
+end)
+
+--==================================================================
+-- unload
+--==================================================================
+env.VeltrixMM2Hub = {
+    cfg = cfg,
+    Destroy = function()
+        if not alive then return end
+        alive = false
+        cfg.farm = false
+        stopTween()
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        table.clear(conns)
+        clearVisuals()
+        env.VeltrixMM2Hub = nil
+        pcall(function() Window:Destroy() end)
+        pcall(function() openGui:Destroy() end)
+        pcall(function() fxFolder:Destroy() end)
+        env.VeltrixMM2Hub = nil
+    end,
+}
+
+applyMovement()
+if cfg.autoExecute then queueSelf() end
+notify("Veltrix Hub loaded | By: ZVLQRXS")
