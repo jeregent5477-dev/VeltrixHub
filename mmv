@@ -476,7 +476,7 @@ local function throwKnifeAt(tHrp)
     return true
 end
 
-local BOMB_CD = 22.5
+local BOMB_CD = 3.1
 local bombUsed = {}
 local function bombReady(name) return os.clock() - (bombUsed[name] or -1e9) >= BOMB_CD end
 
