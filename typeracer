@@ -1,0 +1,283 @@
+--[[
+    Veltrix Hub | [2x] Type Racer
+    By: ZVLQRXS
+
+    Types through the game's own keyboard handler (RaceClient.processText), so every
+    word goes out on the normal SubmitWord path with real timing, combo and accuracy.
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+
+local env = getgenv and getgenv() or _G
+if env.VeltrixTypeRacer and env.VeltrixTypeRacer.Destroy then pcall(env.VeltrixTypeRacer.Destroy) end
+
+local lp = Players.LocalPlayer
+
+--==================================================================
+-- RaceClient upvalue layout
+-- [placeVersion 541 | RaceClient decompile 2026-12-20 | verified live]
+--   CaptureInput Text handler: 1 = typing enabled, 2 = round state, 10 = processText
+--   processText: 1 = ChristmasWords, 2 = word index, 3 = typed so far, 7 = lowercase words
+--==================================================================
+local UP = {
+    handlerEnabled = 1,
+    handlerState = 2,
+    handlerProcess = 10,
+    ptChristmas = 1,
+    ptIndex = 2,
+    ptTyped = 3,
+    ptWords = 7,
+}
+
+local cfg = {
+    autoType = false,
+    wpm = 500,
+    human = true,
+    toggleKey = "RightControl",
+}
+
+local CONFIG_FILE = "VeltrixHub/TypeRacer.json"
+local canFile = writefile and readfile and isfile and makefolder
+local function saveConfig()
+    if not canFile then return end
+    pcall(function()
+        if not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+    end)
+end
+local function loadConfig()
+    if not canFile then return end
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+            for k, v in pairs(data) do
+                if cfg[k] ~= nil and type(v) == type(cfg[k]) then cfg[k] = v end
+            end
+        end
+    end)
+end
+loadConfig()
+cfg.autoType = false
+
+local function notify(text)
+    pcall(StarterGui.SetCore, StarterGui, "SendNotification", { Title = "Veltrix Hub", Text = text, Duration = 3 })
+end
+
+--==================================================================
+-- hooks into the race client
+--==================================================================
+local race = { handler = nil, process = nil, ok = false, why = "not found yet" }
+
+local function findCapture()
+    local pg = lp:FindFirstChildOfClass("PlayerGui")
+    if not pg then return nil end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextBox") and d.Name == "CaptureInput" then return d end
+    end
+end
+
+local function bindRace()
+    race.ok = false
+    if not (getconnections and debug and debug.getupvalue) then
+        race.why = "executor lacks getconnections/debug.getupvalue"
+        return false
+    end
+    local tb = findCapture()
+    if not tb then race.why = "CaptureInput not found" return false end
+    local handler
+    for _, c in ipairs(getconnections(tb:GetPropertyChangedSignal("Text"))) do
+        local f = c.Function
+        if f and type(debug.getupvalue(f, UP.handlerProcess)) == "function" then handler = f break end
+    end
+    if not handler then race.why = "Text handler not found" return false end
+    local pt = debug.getupvalue(handler, UP.handlerProcess)
+    local okLayout = type(debug.getupvalue(handler, UP.handlerEnabled)) == "boolean"
+        and type(debug.getupvalue(handler, UP.handlerState)) == "string"
+        and type(debug.getupvalue(pt, UP.ptIndex)) == "number"
+        and type(debug.getupvalue(pt, UP.ptTyped)) == "string"
+        and type(debug.getupvalue(pt, UP.ptWords)) == "table"
+    if not okLayout then
+        race.why = "RaceClient layout changed (game updated)"
+        return false
+    end
+    race.handler, race.process, race.ok = handler, pt, true
+    race.why = nil
+    return true
+end
+
+local function typingOpen()
+    if not race.ok then return false end
+    return debug.getupvalue(race.handler, UP.handlerEnabled) == true
+        and debug.getupvalue(race.handler, UP.handlerState) == "InProgress"
+end
+
+local function currentWord()
+    local idx = debug.getupvalue(race.process, UP.ptIndex)
+    local words = debug.getupvalue(race.process, UP.ptWords)
+    local cw = debug.getupvalue(race.process, UP.ptChristmas)
+    local cursed = false
+    if type(cw) == "table" and type(cw.IsCursed) == "function" then
+        local ok, r = pcall(cw.IsCursed, idx)
+        cursed = ok and r == true
+    end
+    return words[idx], idx, cursed
+end
+
+local function pressChar(ch)
+    local typed = debug.getupvalue(race.process, UP.ptTyped)
+    race.process(typed .. ch, false)
+end
+
+--==================================================================
+-- typing loop
+--==================================================================
+local alive = true
+local conns = {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+local budget = 0
+local wordRate = 1
+local pauseUntil = 0
+local lastIdx = -1
+
+local function newWordRhythm()
+    if not cfg.human then wordRate = 1 return end
+    wordRate = 0.85 + math.random() * 0.3
+    if math.random() < 0.06 then pauseUntil = os.clock() + 0.08 + math.random() * 0.12 end
+end
+
+connect(RunService.Heartbeat, function(dt)
+    if not alive or not cfg.autoType then budget = 0 return end
+    if not race.ok and not bindRace() then return end
+    if not typingOpen() then budget = 0 return end
+    if os.clock() < pauseUntil then return end
+
+    local cps = math.clamp(cfg.wpm, 20, 2000) * 5 / 60 * wordRate
+    budget = math.min(budget + dt * cps, 8)
+
+    while budget >= 1 do
+        budget -= 1
+        local word, idx, cursed = currentWord()
+        if type(word) ~= "string" or word == "" then budget = 0 return end
+        if idx ~= lastIdx then lastIdx = idx newWordRhythm() end
+
+        local typed = debug.getupvalue(race.process, UP.ptTyped)
+        local ok
+        if cursed then
+            ok = pcall(pressChar, " ")
+        elseif #typed < #word and word:sub(1, #typed) == typed then
+            ok = pcall(pressChar, word:sub(#typed + 1, #typed + 1))
+        else
+            ok = pcall(pressChar, " ")
+        end
+        if not ok then
+            race.ok = false
+            budget = 0
+            return
+        end
+        if not typingOpen() or os.clock() < pauseUntil then break end
+    end
+end)
+
+--==================================================================
+-- UI
+--==================================================================
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix Type Racer",
+    Author = "By: ZVLQRXS",
+    Icon = "keyboard",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(520, 360),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 170,
+})
+
+local Tab = Window:Tab({ Title = "Main", Icon = "keyboard" })
+local status = Tab:Paragraph({ Title = "Status", Desc = "Idle" })
+
+local autoToggle = Tab:Toggle({
+    Title = "Auto Type",
+    Desc = "Types every word for you, 100% accuracy. Press " .. cfg.toggleKey .. " to toggle.",
+    Value = cfg.autoType,
+    Callback = function(v)
+        cfg.autoType = v
+        if v and not race.ok and not bindRace() then notify("Auto Type: " .. race.why) end
+    end,
+})
+
+Tab:Slider({
+    Title = "WPM",
+    Desc = "Typing speed.",
+    Step = 10,
+    Value = { Min = 50, Max = 1000, Default = cfg.wpm },
+    Callback = function(v)
+        cfg.wpm = tonumber(v) or cfg.wpm
+        saveConfig()
+    end,
+})
+
+Tab:Toggle({
+    Title = "Human Rhythm",
+    Desc = "Each word a little faster or slower, with tiny pauses, so it doesn't look like a metronome.",
+    Value = cfg.human,
+    Callback = function(v)
+        cfg.human = v
+        saveConfig()
+    end,
+})
+
+Tab:Button({
+    Title = "Unload",
+    Desc = "Stops typing and closes Veltrix.",
+    Callback = function() if env.VeltrixTypeRacer then env.VeltrixTypeRacer.Destroy() end end,
+})
+
+connect(UserInputService.InputBegan, function(input)
+    if input.KeyCode == Enum.KeyCode[cfg.toggleKey] then
+        cfg.autoType = not cfg.autoType
+        pcall(function() autoToggle:Set(cfg.autoType) end)
+        notify("Auto Type " .. (cfg.autoType and "ON" or "OFF"))
+    end
+end)
+
+task.spawn(function()
+    while alive do
+        local text
+        if not cfg.autoType then
+            text = "Off"
+        elseif not race.ok then
+            text = "Waiting: " .. tostring(race.why)
+        elseif typingOpen() then
+            text = ("Typing at %d WPM"):format(cfg.wpm)
+        else
+            text = "Waiting for the next race"
+        end
+        pcall(function() status:SetDesc(text .. "  |  Best WPM: " .. tostring(lp:GetAttribute("BestWPM") or "?")) end)
+        task.wait(0.5)
+    end
+end)
+
+bindRace()
+
+env.VeltrixTypeRacer = {
+    Destroy = function()
+        alive = false
+        cfg.autoType = false
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        pcall(function() Window:Destroy() end)
+        env.VeltrixTypeRacer = nil
+    end,
+}
+
+notify("Loaded. Press " .. cfg.toggleKey .. " or flip Auto Type.")
