@@ -76,6 +76,7 @@ local cfg = {
     bombType = "GoldBomb",
     autoJuke = false,
     bombMode = "Legit",
+    clickBomb = true,
     throwKey = "E",
     jukeRange = 14,
     fallClutch = true,
@@ -507,14 +508,14 @@ end
 -- Humans miss the frame; this waits for the blast itself, so it can't.
 local JUMP_V = 50
 local lastBomb = 0
-local function bombJump()
+local function bombJump(force)
     local char, hrp, hum = getChar()
     if not char or os.clock() - lastBomb < 0.6 then return end
     lastBomb = os.clock()
     local fb, toys, cdLeft = getBomb(char)
     if not fb then
-        if cdLeft then notify(("Bomb recharging: %ds"):format(math.ceil(cdLeft))) end
-        if cfg.bombMode ~= "Boost" then return end
+        if cdLeft and not force then notify(("Bomb recharging: %ds"):format(math.ceil(cdLeft))) end
+        if cfg.bombMode ~= "Boost" and not force then return end
     end
 
     local move = hum.MoveDirection * Vector3.new(1, 0, 1)
@@ -541,7 +542,7 @@ local function bombJump()
         local ec = workspace.DescendantAdded:Connect(function(d)
             if d:IsA("Explosion") and (d.Position - hrp.Position).Magnitude < 18 then hit = true end
         end)
-        while not hit and os.clock() - t0 < 1.4 and hrp.Parent do
+        while not force and not hit and os.clock() - t0 < 1.4 and hrp.Parent do
             RunService.Heartbeat:Wait()
             local vy = hrp.AssemblyLinearVelocity.Y
             if vy - lastVy > 25 and hum:GetState() ~= Enum.HumanoidStateType.Jumping then hit = true end
@@ -559,7 +560,7 @@ local function bombJump()
             hrp.AssemblyLinearVelocity = Vector3.new(fwd.X, up, fwd.Z)
             return
         end
-        if cfg.bombMode ~= "Boost" then return end
+        if cfg.bombMode ~= "Boost" and not force then return end
     end
 
     if hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
@@ -1206,6 +1207,7 @@ Button(TLocal, "Bomb Jump", "Throws your bomb at your feet and launches you.", "
 Dropdown(TLocal, "Bomb", "Both alternates Gold and Fake.", "bombType", { "GoldBomb", "FakeBomb", "Both" })
 Dropdown(TLocal, "Bomb Jump Mode", "Legit = real bomb, perfect jump on the blast. Boost = also launches if the bomb fails.", "bombMode", { "Legit", "Boost" })
 Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
+Toggle(TLocal, "Left Click Bomb Jump", "Left click with empty hands or a bomb out = bomb jump that never misses. Knife and gun clicks are left alone.", "clickBomb")
 Toggle(TLocal, "Auto Equip Bomb", "Puts your bomb in hand once when you spawn. Unequip it whenever you want.", "autoEquipBomb")
 Toggle(TLocal, "Bomb Clutch", "Bomb jumps away when the Murderer is right on you.", "bombClutch")
 Toggle(TLocal, "Fall Clutch", "With Bomb Clutch on, also bomb jumps when you fall with nothing below.", "fallClutch")
@@ -1271,6 +1273,14 @@ local lastMurderer
 connect(UserInputService.InputBegan, function(input, gpe)
     if gpe then return end
     if input.KeyCode == Enum.KeyCode[cfg.bombKey] then task.spawn(bombJump) return end
+    if cfg.clickBomb and input.UserInputType == Enum.UserInputType.MouseButton1 then
+        -- left click = bomb jump, unless you're holding the knife, the gun or another toy
+        local held = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+        if not held or held.Name == "GoldBomb" or held.Name == "FakeBomb" then
+            task.spawn(bombJump, true)
+            return
+        end
+    end
     if input.KeyCode == Enum.KeyCode[cfg.throwKey] and findTool(lp, "Knife") then
         local t = targetNearCursor(260)
         if t then task.spawn(throwKnifeAt, t) else notify("Nobody near your crosshair") end
