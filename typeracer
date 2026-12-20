@@ -201,14 +201,16 @@ local Window = WindUI:CreateWindow({
     Theme = "Rose",
     Transparent = true,
     SideBarWidth = 170,
+    ToggleKey = Enum.KeyCode.RightShift,
 })
+pcall(function() Window:DisableTopbarButtons({ "Close" }) end)
 
 local Tab = Window:Tab({ Title = "Main", Icon = "keyboard" })
 local status = Tab:Paragraph({ Title = "Status", Desc = "Idle" })
 
 local autoToggle = Tab:Toggle({
     Title = "Auto Type",
-    Desc = "Types every word for you, 100% accuracy. Press " .. cfg.toggleKey .. " to toggle.",
+    Desc = "Types every word for you, 100% accuracy. Press " .. cfg.toggleKey .. " to toggle. RightShift shows/hides this menu.",
     Value = cfg.autoType,
     Callback = function(v)
         cfg.autoType = v
@@ -244,6 +246,7 @@ Tab:Button({
 })
 
 pcall(function() Window:SelectTab(1) end)
+pcall(function() Window:Open() end)
 
 env.VeltrixTypeRacerToggle = function(v)
     if v == nil then v = not cfg.autoType end
