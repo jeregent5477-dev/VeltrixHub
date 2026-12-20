@@ -38,7 +38,12 @@ local function connect(sig, fn)
     return c
 end
 
+local WindUIRef
 local function notify(text)
+    if WindUIRef then
+        local ok = pcall(function() WindUIRef:Notify({ Title = "Veltrix", Content = text, Duration = 4, Icon = "bell" }) end)
+        if ok then return end
+    end
     pcall(function()
         StarterGui:SetCore("SendNotification", { Title = "Veltrix Hub", Text = text, Duration = 4 })
     end)
@@ -161,377 +166,30 @@ local function inLobby(pos)
 end
 
 --==================================================================
--- UI library (Veltrix)
+-- UI (WindUI)
 --==================================================================
-local C = {
-    bg = Color3.fromRGB(14, 12, 16),
-    side = Color3.fromRGB(14, 12, 16),
-    card = Color3.fromRGB(26, 22, 28),
-    cardHover = Color3.fromRGB(34, 28, 37),
-    stroke = Color3.fromRGB(44, 36, 48),
-    accent = Color3.fromRGB(236, 72, 153),
-    text = Color3.fromRGB(240, 236, 242),
-    sub = Color3.fromRGB(138, 128, 145),
-    off = Color3.fromRGB(56, 48, 60),
-    pill = Color3.fromRGB(34, 197, 94),
-}
-local VERSION = "V1.0"
-
 local function new(class, props, children)
     local o = Instance.new(class)
     for k, v in pairs(props or {}) do o[k] = v end
     for _, ch in ipairs(children or {}) do ch.Parent = o end
     return o
 end
-local function corner(r) return new("UICorner", { CornerRadius = UDim.new(0, r or 6) }) end
-local function stroke(col, t) return new("UIStroke", { Color = col or C.stroke, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }) end
-local function pad(l, r, t, b)
-    return new("UIPadding", { PaddingLeft = UDim.new(0, l), PaddingRight = UDim.new(0, r or l), PaddingTop = UDim.new(0, t or l), PaddingBottom = UDim.new(0, b or t or l) })
-end
-local function tween(o, t, props) TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play() end
 
 local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
-local screen = new("ScreenGui", {
-    Name = "VX_" .. HttpService:GenerateGUID(false):sub(1, 8),
-    ResetOnSpawn = false,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    DisplayOrder = 999,
-    IgnoreGuiInset = true,
-})
-pcall(function() if syn and syn.protect_gui then syn.protect_gui(screen) end end)
-screen.Parent = guiParent
-
 local fxFolder = new("Folder", { Name = "VX_fx" })
 fxFolder.Parent = guiParent
 
-local SIZE_NORMAL = UDim2.fromOffset(480, 380)
-local SIZE_BIG = UDim2.fromOffset(620, 460)
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+WindUIRef = WindUI
 
-local main = new("Frame", {
-    Size = SIZE_NORMAL,
-    Position = UDim2.new(0.5, -240, 0.5, -190),
-    BackgroundColor3 = C.bg,
-    BackgroundTransparency = 0.04,
-    BorderSizePixel = 0,
-    Active = true,
-    ClipsDescendants = true,
-    Parent = screen,
-}, { corner(12), stroke(C.stroke) })
-
--- header
-local header = new("Frame", { Size = UDim2.new(1, 0, 0, 50), BackgroundTransparency = 1, Parent = main })
-new("TextLabel", {
-    Text = "V", Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = C.accent, BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(14, 0), Size = UDim2.fromOffset(20, 50), Parent = header,
-})
-local titleLbl = new("TextLabel", {
-    Text = "Veltrix MM2", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.text,
-    TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(40, 10), Size = UDim2.fromOffset(150, 16), Parent = header,
-})
-new("TextLabel", {
-    Text = "by ZVLQRXS", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub,
-    TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(40, 27), Size = UDim2.fromOffset(150, 13), Parent = header,
-})
-local pill = new("Frame", {
-    BackgroundColor3 = C.pill, Size = UDim2.fromOffset(52, 20), Position = UDim2.fromOffset(148, 15), Parent = header,
-}, { corner(10) })
-new("TextLabel", {
-    Text = "● " .. VERSION, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Color3.fromRGB(10, 30, 16),
-    BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = pill,
-})
-titleLbl:GetPropertyChangedSignal("TextBounds"):Connect(function()
-    pill.Position = UDim2.fromOffset(40 + titleLbl.TextBounds.X + 10, 15)
-end)
-pill.Position = UDim2.fromOffset(40 + titleLbl.TextBounds.X + 10, 15)
-
-local function headerBtn(txt, x, size)
-    local b = new("TextButton", {
-        Text = txt, Font = Enum.Font.GothamBold, TextSize = size or 15, TextColor3 = C.sub, AutoButtonColor = false,
-        BackgroundTransparency = 1, Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, x, 0, 11), Parent = header,
-    })
-    b.MouseEnter:Connect(function() tween(b, 0.12, { TextColor3 = C.text }) end)
-    b.MouseLeave:Connect(function() tween(b, 0.12, { TextColor3 = C.sub }) end)
-    return b
-end
-local closeBtn = headerBtn("✕", -38, 13)
-local maxBtn = headerBtn("⛶", -70, 14)
-local minBtn = headerBtn("—", -102, 13)
-
--- dragging
-do
-    local dragging, dragStart, startPos
-    header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragStart, startPos = true, input.Position, main.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
+local saveQueued = false
+local function saveSoon()
+    if saveQueued then return end
+    saveQueued = true
+    task.delay(0.6, function()
+        saveQueued = false
+        saveConfig()
     end)
-    connect(UserInputService.InputChanged, function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end)
-end
-
--- sidebar
-local tabList = new("Frame", {
-    Size = UDim2.new(0, 150, 1, -58), Position = UDim2.fromOffset(0, 52), BackgroundTransparency = 1, Parent = main,
-}, {
-    new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }),
-    pad(10, 10, 2, 0),
-})
-
-local pages = new("Frame", {
-    Size = UDim2.new(1, -166, 1, -60), Position = UDim2.fromOffset(156, 52),
-    BackgroundTransparency = 1, Parent = main,
-})
-
--- open/close bubble (mobile friendly)
-local bubble = new("TextButton", {
-    Text = "‹", Font = Enum.Font.GothamBold, TextSize = 22, TextColor3 = C.text, AutoButtonColor = false,
-    BackgroundColor3 = C.bg, Size = UDim2.fromOffset(34, 52), Position = UDim2.new(0, 0, 0.5, -26), Parent = screen,
-}, { new("UICorner", { CornerRadius = UDim.new(0, 10) }), stroke(C.stroke) })
-
-local function setOpen(v)
-    main.Visible = v
-    bubble.Text = v and "‹" or "›"
-end
-bubble.MouseButton1Click:Connect(function() setOpen(not main.Visible) end)
-minBtn.MouseButton1Click:Connect(function() setOpen(false) end)
-local big = false
-maxBtn.MouseButton1Click:Connect(function()
-    big = not big
-    tween(main, 0.2, { Size = big and SIZE_BIG or SIZE_NORMAL })
-end)
-connect(UserInputService.InputBegan, function(input, gpe)
-    if gpe then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then setOpen(not main.Visible) end
-end)
-
-local tabs = {}
-local function selectTab(t)
-    for _, o in ipairs(tabs) do
-        local on = o == t
-        o.page.Visible = on
-        tween(o.btn, 0.15, { BackgroundTransparency = on and 0 or 1 })
-        tween(o.label, 0.15, { TextColor3 = on and C.text or C.sub })
-        tween(o.icon, 0.15, { TextColor3 = on and C.accent or C.sub })
-    end
-end
-
-local Tab = {}
-Tab.__index = Tab
-
-local function makeTab(name, icon)
-    local btn = new("TextButton", {
-        Text = "", AutoButtonColor = false, BackgroundColor3 = C.card, BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 32), LayoutOrder = #tabs + 1, Parent = tabList,
-    }, { corner(8) })
-    local iconLbl = new("TextLabel", {
-        Text = icon or "•", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.sub, BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(8, 0), Size = UDim2.fromOffset(20, 32), Parent = btn,
-    })
-    local label = new("TextLabel", {
-        Text = name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.sub, BackgroundTransparency = 1,
-        TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -38, 1, 0), Parent = btn,
-    })
-    local page = new("ScrollingFrame", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
-        ScrollBarImageColor3 = C.accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        Visible = false, Parent = pages,
-    }, {
-        new("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }),
-        pad(1, 8, 1, 8),
-    })
-    local t = setmetatable({ btn = btn, label = label, icon = iconLbl, page = page, order = 0 }, Tab)
-    btn.MouseEnter:Connect(function() if not page.Visible then tween(label, 0.1, { TextColor3 = C.text }) end end)
-    btn.MouseLeave:Connect(function() if not page.Visible then tween(label, 0.1, { TextColor3 = C.sub }) end end)
-    btn.MouseButton1Click:Connect(function() selectTab(t) end)
-    table.insert(tabs, t)
-    if #tabs == 1 then selectTab(t) end
-    return t
-end
-
-function Tab:_next() self.order += 1 return self.order end
-
-function Tab:Section(text)
-    new("TextLabel", {
-        Text = string.upper(text), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.sub,
-        TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16),
-        LayoutOrder = self:_next(), Parent = self.page,
-    }, { pad(4, 0, 2, 0) })
-end
-
-local function cardBase(tab, title, desc, h)
-    local card = new("Frame", {
-        Size = UDim2.new(1, 0, 0, h or (desc and 50 or 38)), BackgroundColor3 = C.card, BorderSizePixel = 0,
-        LayoutOrder = tab:_next(), Parent = tab.page,
-    }, { corner(9) })
-    new("TextLabel", {
-        Text = string.upper(title), Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
-        TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, desc and 9 or 0), Size = UDim2.new(1, -80, 0, desc and 15 or (h or 38)), Parent = card,
-    })
-    if desc then
-        new("TextLabel", {
-            Text = desc, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub, TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -80, 0, 20), Parent = card,
-        })
-    end
-    return card
-end
-
-local controls = {}
-
-function Tab:Toggle(o)
-    local card = cardBase(self, o.title, o.desc)
-    local sw = new("TextButton", {
-        Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -46, 0.5, -9),
-        BackgroundColor3 = C.off, Parent = card,
-    }, { corner(9) })
-    local knob = new("Frame", {
-        Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = C.text, BorderSizePixel = 0, Parent = sw,
-    }, { corner(7) })
-    local state = cfg[o.flag]
-    local function render(instant)
-        local t = instant and 0 or 0.15
-        tween(sw, t, { BackgroundColor3 = state and C.accent or C.off })
-        tween(knob, t, { Position = state and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2) })
-    end
-    local function set(v, silent)
-        state = v
-        cfg[o.flag] = v
-        render()
-        if not silent then saveConfig() end
-        if o.callback then task.spawn(o.callback, v) end
-    end
-    local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = card })
-    hit.MouseButton1Click:Connect(function() set(not state) end)
-    sw.MouseButton1Click:Connect(function() set(not state) end)
-    sw.ZIndex = 2
-    knob.ZIndex = 3
-    render(true)
-    if state and o.callback then task.spawn(o.callback, true) end
-    controls[o.flag] = { set = set }
-    return { set = set }
-end
-
-function Tab:Button(o)
-    local card = cardBase(self, o.title, o.desc)
-    local icon = new("TextLabel", {
-        Text = o.icon or "›", Font = Enum.Font.GothamBold, TextSize = o.icon and 14 or 20, TextColor3 = C.accent,
-        BackgroundTransparency = 1, Size = UDim2.fromOffset(30, 30), Position = UDim2.new(1, -40, 0.5, -15), Parent = card,
-    })
-    local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = card })
-    hit.MouseEnter:Connect(function() tween(card, 0.12, { BackgroundColor3 = C.cardHover }) end)
-    hit.MouseLeave:Connect(function() tween(card, 0.12, { BackgroundColor3 = C.card }) end)
-    hit.MouseButton1Click:Connect(function()
-        tween(icon, 0.08, { TextTransparency = 0.6 })
-        task.delay(0.12, function() tween(icon, 0.12, { TextTransparency = 0 }) end)
-        task.spawn(o.callback)
-    end)
-end
-
-function Tab:Slider(o)
-    local card = cardBase(self, o.title, nil, 54)
-    local value = cfg[o.flag]
-    local valLabel = new("TextLabel", {
-        Text = "", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Right,
-        BackgroundTransparency = 1, Position = UDim2.new(1, -112, 0, 0), Size = UDim2.fromOffset(100, 32), Parent = card,
-    })
-    local track = new("Frame", {
-        Size = UDim2.new(1, -24, 0, 4), Position = UDim2.new(0, 12, 0, 38), BackgroundColor3 = C.off, BorderSizePixel = 0, Parent = card,
-    }, { corner(2) })
-    local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = track }, { corner(2) })
-    local knob = new("Frame", {
-        Size = UDim2.fromOffset(12, 12), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
-        BackgroundColor3 = C.text, BorderSizePixel = 0, Parent = track,
-    }, { corner(6) })
-    local function render()
-        local a = (value - o.min) / (o.max - o.min)
-        fill.Size = UDim2.fromScale(a, 1)
-        knob.Position = UDim2.fromScale(a, 0.5)
-        valLabel.Text = tostring(value) .. (o.suffix or "")
-    end
-    local function setFromX(x)
-        local a = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
-        local v = math.floor(o.min + (o.max - o.min) * a + 0.5)
-        if v ~= value then
-            value = v
-            cfg[o.flag] = v
-            render()
-            if o.callback then o.callback(v) end
-        end
-    end
-    local dragging = false
-    local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), Position = UDim2.new(0, 0, 0, 28), Parent = card })
-    hit.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            setFromX(input.Position.X)
-        end
-    end)
-    connect(UserInputService.InputChanged, function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            setFromX(input.Position.X)
-        end
-    end)
-    connect(UserInputService.InputEnded, function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-            dragging = false
-            saveConfig()
-        end
-    end)
-    render()
-    if o.callback then task.spawn(o.callback, value) end
-end
-
-function Tab:Dropdown(o)
-    local card = cardBase(self, o.title, o.desc)
-    local value = cfg[o.flag]
-    local w = #o.options * 58 + 4
-    local holder = new("Frame", {
-        Size = UDim2.fromOffset(w, 24), Position = UDim2.new(1, -(w + 12), 0.5, -12),
-        BackgroundColor3 = C.off, Parent = card,
-    }, { corner(7), new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 2) }), pad(2, 2, 2, 2) })
-    local btns = {}
-    local function render()
-        for opt, b in pairs(btns) do
-            tween(b, 0.12, { BackgroundTransparency = opt == value and 0 or 1, TextColor3 = opt == value and C.text or C.sub })
-        end
-    end
-    for _, opt in ipairs(o.options) do
-        local b = new("TextButton", {
-            Text = opt, Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = false, BackgroundColor3 = C.accent,
-            BackgroundTransparency = 1, TextColor3 = C.sub, Size = UDim2.fromOffset(56, 20), Parent = holder,
-        }, { corner(6) })
-        btns[opt] = b
-        b.MouseButton1Click:Connect(function()
-            value = opt
-            cfg[o.flag] = opt
-            render()
-            saveConfig()
-            if o.callback then o.callback(opt) end
-        end)
-    end
-    render()
-end
-
-function Tab:Info(title)
-    local card = cardBase(self, title, nil, 72)
-    card:FindFirstChildWhichIsA("TextLabel").Size = UDim2.new(1, -24, 0, 30)
-    local lines = new("TextLabel", {
-        Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub, RichText = true,
-        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 28), Size = UDim2.new(1, -24, 0, 40), Parent = card,
-    })
-    return function(text) lines.Text = text end
 end
 
 --==================================================================
@@ -1098,44 +756,125 @@ end)
 --==================================================================
 -- build tabs
 --==================================================================
-local T1 = makeTab("Main", "◆")
-local setInfo = T1:Info("Round Info")
-T1:Toggle({ title = "Role Notify", desc = "Tells you the Murderer and Sheriff when a round starts.", flag = "roleNotify" })
-T1:Button({ title = "Copy Discord", desc = "Copies the Veltrix Discord invite.", callback = function()
-    if setclipboard then pcall(setclipboard, DISCORD_INVITE) notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
-end })
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix MM2",
+    Author = "by ZVLQRXS",
+    Icon = "ghost",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(560, 420),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 170,
+    ToggleKey = Enum.KeyCode.RightShift,
+    User = { Enabled = false },
+    OpenButton = {
+        Title = "Veltrix",
+        Enabled = true,
+        Draggable = true,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+    },
+})
+Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
 
-local T2 = makeTab("Combat", "✦")
-T2:Section("Sheriff")
-T2:Button({ title = "Shoot Murderer", desc = "Fires at the Murderer with movement prediction.", icon = "◎", callback = function()
+local function Toggle(tab, title, desc, flag, cb)
+    return tab:Toggle({
+        Title = title,
+        Desc = desc,
+        Value = cfg[flag],
+        Callback = function(v)
+            cfg[flag] = v
+            saveSoon()
+            if cb then cb(v) end
+        end,
+    })
+end
+
+local function Button(tab, title, desc, icon, cb)
+    return tab:Button({ Title = title, Desc = desc, Icon = icon, Callback = function() task.spawn(cb) end })
+end
+
+local function Slider(tab, title, desc, flag, min, max, cb)
+    return tab:Slider({
+        Title = title,
+        Desc = desc,
+        Step = 1,
+        Value = { Min = min, Max = max, Default = cfg[flag] },
+        Callback = function(v)
+            v = tonumber(v)
+            if not v then return end
+            cfg[flag] = v
+            saveSoon()
+            if cb then cb(v) end
+        end,
+    })
+end
+
+local function Dropdown(tab, title, desc, flag, values, cb)
+    return tab:Dropdown({
+        Title = title,
+        Desc = desc,
+        Values = values,
+        Value = cfg[flag],
+        Callback = function(v)
+            if type(v) == "table" then v = v[1] end
+            if not v then return end
+            cfg[flag] = v
+            saveSoon()
+            if cb then cb(v) end
+        end,
+    })
+end
+
+-- Main
+local TMain = Window:Tab({ Title = "Main", Icon = "zap" })
+local infoPara = TMain:Paragraph({ Title = "Round Info", Desc = "Waiting for a round..." })
+local lastInfo
+local function setInfo(text)
+    if text ~= lastInfo then
+        lastInfo = text
+        pcall(function() infoPara:SetDesc(text) end)
+    end
+end
+Toggle(TMain, "Role Notify", "Tells you the Murderer and Sheriff when a round starts.", "roleNotify")
+Button(TMain, "Copy Discord", "Copies the Veltrix Discord invite.", "copy", function()
+    if setclipboard then pcall(setclipboard, DISCORD_INVITE) notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
+end)
+
+-- Combat
+local TCombat = Window:Tab({ Title = "Combat", Icon = "sword" })
+TCombat:Section({ Title = "Sheriff" })
+Button(TCombat, "Shoot Murderer", "Fires at the Murderer with movement prediction.", "crosshair", function()
     local ok, why = shootMurderer()
     if not ok then notify("Can't shoot: " .. tostring(why)) end
-end })
-T2:Toggle({ title = "Auto Shoot", desc = "Shoots the Murderer when you hold the gun and can see them.", flag = "autoShoot" })
-T2:Dropdown({ title = "Shoot Key", desc = "Press to shoot the Murderer.", options = { "Q", "E", "F" }, flag = "shootKey" })
-T2:Section("Murderer")
-T2:Button({ title = "Kill All", desc = "Teleports behind every player and stabs.", icon = "✕", callback = killAll })
-T2:Toggle({ title = "Kill Aura", desc = "Stabs anyone inside the range.", flag = "killAura" })
-T2:Toggle({ title = "Auto Throw Knife", desc = "Throws at the closest player you can see, leading their movement.", flag = "autoThrow" })
-T2:Button({ title = "Throw Knife", desc = "Throws at the closest visible player once.", icon = "➶", callback = function()
+end)
+Toggle(TCombat, "Auto Shoot", "Shoots the Murderer when you hold the gun and can see them.", "autoShoot")
+Dropdown(TCombat, "Shoot Key", "Press to shoot the Murderer.", "shootKey", { "Q", "E", "F" })
+TCombat:Section({ Title = "Murderer" })
+Button(TCombat, "Kill All", "Teleports behind every player and stabs.", "skull", killAll)
+Toggle(TCombat, "Kill Aura", "Stabs anyone inside the range.", "killAura")
+Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 20)
+Toggle(TCombat, "Auto Throw Knife", "Throws at the closest player you can see, leading their movement.", "autoThrow")
+Button(TCombat, "Throw Knife", "Throws at the closest visible player once.", "send", function()
     local t = nearestTarget(150, true)
     if not t then notify("No target in sight") return end
     if not throwKnifeAt(t) then notify("Knife not ready") end
-end })
-T2:Slider({ title = "Aura Range", min = 5, max = 20, suffix = " studs", flag = "auraRange" })
+end)
 
-local T3 = makeTab("Teleport", "⌖")
-T3:Button({ title = "Grab Gun", desc = "Teleports to the dropped gun and back.", callback = function()
+-- Teleport
+local TTp = Window:Tab({ Title = "Teleport", Icon = "map-pin" })
+Button(TTp, "Grab Gun", "Teleports to the dropped gun and back.", "hand", function()
     if not findGunDrop() then notify("No gun on the floor") return end
     if grabGun() then notify("Got the gun") end
-end })
-T3:Toggle({ title = "Auto Grab Gun", desc = "Grabs the gun as soon as the Sheriff drops it.", flag = "autoGrabGun" })
-T3:Button({ title = "Lobby", desc = "Teleport to the lobby.", callback = function()
+end)
+Toggle(TTp, "Auto Grab Gun", "Grabs the gun as soon as the Sheriff drops it.", "autoGrabGun")
+Button(TTp, "Lobby", "Teleport to the lobby.", "home", function()
     local _, hrp = getChar()
     local lobby = workspace:FindFirstChild("Lobby")
     if hrp and lobby then hrp.CFrame = lobby:GetBoundingBox() + Vector3.new(0, 5, 0) end
-end })
-T3:Button({ title = "Map", desc = "Teleport onto the current map.", callback = function()
+end)
+Button(TTp, "Map", "Teleport onto the current map.", "map", function()
     local map = getMap()
     local _, hrp = getChar()
     if map and hrp then
@@ -1145,54 +884,67 @@ T3:Button({ title = "Map", desc = "Teleport onto the current map.", callback = f
     else
         notify("No map loaded")
     end
-end })
-T3:Button({ title = "Sheriff", desc = "Teleport to whoever has the gun.", callback = function()
+end)
+Button(TTp, "Sheriff", "Teleport to whoever has the gun.", "shield", function()
     updateRoles()
     local tHrp = roles.sheriff and select(2, getChar(roles.sheriff))
     local _, hrp = getChar()
     if tHrp and hrp and roles.sheriff ~= lp then hrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 3) else notify("No Sheriff found") end
-end })
+end)
 
-local T4 = makeTab("Visuals", "◉")
-T4:Toggle({ title = "Chams", desc = "Murderer red, Sheriff blue, Innocents green.", flag = "roleChams", callback = function(v) if not v then for p, h in pairs(chams) do h:Destroy() chams[p] = nil end end end })
-T4:Toggle({ title = "Gun Chams", desc = "Shows the dropped gun in yellow.", flag = "gunChams" })
-T4:Toggle({ title = "Name Tags", desc = "Name, role and distance over every player.", flag = "nameTags", callback = function(v) if not v then for p, b in pairs(tags) do b:Destroy() tags[p] = nil end end end })
+-- Visuals
+local TVis = Window:Tab({ Title = "Visuals", Icon = "eye" })
+Toggle(TVis, "Chams", "Murderer red, Sheriff blue, Innocents green.", "roleChams", function(v) if not v then for p, h in pairs(chams) do h:Destroy() chams[p] = nil end end end)
+Toggle(TVis, "Gun Chams", "Shows the dropped gun in yellow.", "gunChams")
+Toggle(TVis, "Name Tags", "Name, role and distance over every player.", "nameTags", function(v) if not v then for p, b in pairs(tags) do b:Destroy() tags[p] = nil end end end)
 
-local T5 = makeTab("Auto Farm", "★")
-local setFarmInfo = T5:Info("Coin Bag")
-T5:Toggle({ title = "Auto Farm Coins", desc = "Collects every coin it can reach each round.", flag = "farm", callback = function(v) if not v then stopTween() end end })
-T5:Dropdown({ title = "Movement", desc = "Under = below map.", options = { "Regular", "Under", "CFrame" }, flag = "farmMode" })
-T5:Slider({ title = "Tween Speed", min = 10, max = 30, suffix = " studs/s", flag = "speed" })
-T5:Toggle({ title = "Reset When Done", desc = "Resets when your bag is full or no coins are left.", flag = "resetWhenDone" })
+-- Auto Farm
+local TFarm = Window:Tab({ Title = "Auto Farm", Icon = "star" })
+local bagPara = TFarm:Paragraph({ Title = "Coin Bag", Desc = "No coins collected this round yet." })
+local lastBag
+local function setFarmInfo(text)
+    if text ~= lastBag then
+        lastBag = text
+        pcall(function() bagPara:SetDesc(text) end)
+    end
+end
+Toggle(TFarm, "Auto Farm Coins", "Collects every coin it can reach each round.", "farm", function(v) if not v then stopTween() end end)
+Dropdown(TFarm, "Movement", "Under travels below the map so the Murderer can't reach you.", "farmMode", { "Regular", "Under", "CFrame" })
+Slider(TFarm, "Tween Speed", "Studs per second.", "speed", 10, 30)
+Toggle(TFarm, "Reset When Done", "Resets when your bag is full or no coins are left.", "resetWhenDone")
 
-local T6 = makeTab("Local", "●")
-T6:Slider({ title = "WalkSpeed", min = 16, max = 60, flag = "walkSpeed", callback = function() applyMovement() end })
-T6:Slider({ title = "JumpPower", min = 50, max = 150, flag = "jumpPower", callback = function() applyMovement() end })
-T6:Toggle({ title = "Noclip", desc = "Walk through walls.", flag = "noclip" })
-T6:Toggle({ title = "Infinite Jump", desc = "Jump again in mid-air.", flag = "infJump" })
-T6:Toggle({ title = "Auto Wallhop", desc = "Hold Space on a wall. Humanized camera flicks, every hop lands.", flag = "wallhop" })
-T6:Section("Bomb Jump")
-T6:Button({ title = "Bomb Jump", desc = "Throws your Fake Bomb at your feet and launches you.", icon = "▲", callback = bombJump })
-T6:Dropdown({ title = "Bomb Key", desc = "Press to bomb jump.", options = { "B", "G", "V" }, flag = "bombKey" })
-T6:Toggle({ title = "Auto Equip Bomb", desc = "Keeps your Fake Bomb in hand when you're holding nothing else.", flag = "autoEquipBomb" })
-T6:Toggle({ title = "Bomb Clutch", desc = "Bomb jumps away when the Murderer gets close.", flag = "bombClutch" })
+-- Local
+local TLocal = Window:Tab({ Title = "Local", Icon = "user" })
+Slider(TLocal, "WalkSpeed", nil, "walkSpeed", 16, 60, function() applyMovement() end)
+Slider(TLocal, "JumpPower", nil, "jumpPower", 50, 150, function() applyMovement() end)
+Toggle(TLocal, "Noclip", "Walk through walls.", "noclip")
+Toggle(TLocal, "Infinite Jump", "Jump again in mid-air.", "infJump")
+Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized camera flicks, every hop lands.", "wallhop")
+TLocal:Section({ Title = "Bomb Jump" })
+Button(TLocal, "Bomb Jump", "Throws your Fake Bomb at your feet and launches you.", "bomb", bombJump)
+Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
+Toggle(TLocal, "Auto Equip Bomb", "Keeps your Fake Bomb in hand when you're holding nothing else.", "autoEquipBomb")
+Toggle(TLocal, "Bomb Clutch", "Bomb jumps away when the Murderer gets close.", "bombClutch")
 
-local T7 = makeTab("Misc", "≡")
-T7:Toggle({ title = "Anti AFK", desc = "Stops Roblox kicking you for being idle.", flag = "antiAfk" })
-T7:Toggle({ title = "Auto Rejoin", desc = "Rejoins when you're kicked or disconnected.", flag = "autoRejoin" })
-T7:Toggle({ title = "Auto Execute", desc = "Loads Veltrix again after every rejoin or teleport.", flag = "autoExecute", callback = function(v) if v then queueSelf() end end })
-T7:Button({ title = "Rejoin", desc = "Rejoin this server.", icon = "↻", callback = function() saveConfig() queueSelf() TeleportService:Teleport(game.PlaceId, lp) end })
-T7:Button({ title = "Server Hop", desc = "Join a different server.", icon = "⇄", callback = serverHop })
+-- Misc
+local TMisc = Window:Tab({ Title = "Misc", Icon = "settings-2" })
+Toggle(TMisc, "Anti AFK", "Stops Roblox kicking you for being idle.", "antiAfk")
+Toggle(TMisc, "Auto Rejoin", "Rejoins when you're kicked or disconnected.", "autoRejoin")
+Toggle(TMisc, "Auto Execute", "Loads Veltrix again after every rejoin or teleport.", "autoExecute", function(v) if v then queueSelf() end end)
+Button(TMisc, "Rejoin", "Rejoin this server.", "rotate-cw", function() saveConfig() queueSelf() TeleportService:Teleport(game.PlaceId, lp) end)
+Button(TMisc, "Server Hop", "Join a different server.", "shuffle", serverHop)
 
-local T8 = makeTab("Config", "◈")
-T8:Button({ title = "Save Config", desc = "Saves every setting to VeltrixHub/MM2Hub.json.", icon = "✓", callback = function() saveConfig() notify("Config saved") end })
-T8:Button({ title = "Reset Config", desc = "Deletes your saved settings. Takes effect next load.", icon = "↺", callback = function()
+-- Config
+local TConfig = Window:Tab({ Title = "Config", Icon = "save" })
+Button(TConfig, "Save Config", "Saves every setting to VeltrixHub/MM2Hub.json.", "check", function() saveConfig() notify("Config saved") end)
+Button(TConfig, "Reset Config", "Deletes your saved settings. Takes effect next load.", "trash-2", function()
     pcall(function() if delfile and isfile and isfile(CONFIG_FILE) then delfile(CONFIG_FILE) end end)
     notify("Config reset - re-run the script")
-end })
-T8:Button({ title = "Unload", desc = "Turns everything off and closes Veltrix.", icon = "✕", callback = function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end })
+end)
+Button(TConfig, "Unload", "Turns everything off and closes Veltrix.", "power", function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end)
 
-closeBtn.MouseButton1Click:Connect(function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end)
+pcall(function() Window:SelectTab(1) end)
+pcall(function() Window:OnDestroy(function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end) end)
 
 --==================================================================
 -- loops
@@ -1306,13 +1058,15 @@ end)
 env.VeltrixMM2Hub = {
     cfg = cfg,
     Destroy = function()
+        if not alive then return end
         alive = false
         cfg.farm = false
         stopTween()
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         table.clear(conns)
         clearVisuals()
-        pcall(function() screen:Destroy() end)
+        env.VeltrixMM2Hub = nil
+        pcall(function() Window:Destroy() end)
         pcall(function() fxFolder:Destroy() end)
         env.VeltrixMM2Hub = nil
     end,
