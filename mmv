@@ -75,6 +75,8 @@ local cfg = {
     shootOnEquip = false,
     bombType = "GoldBomb",
     autoJuke = false,
+    bombMode = "Legit",
+    throwKey = "E",
     jukeRange = 14,
     fallClutch = true,
     speed = 22,
@@ -411,6 +413,25 @@ local function nearestTarget(maxDist, needSight)
     return best
 end
 
+local function targetNearCursor(maxPx)
+    local cam = workspace.CurrentCamera
+    local mouse = UserInputService:GetMouseLocation()
+    local best, bestPx
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local _, tHrp = getChar(p)
+            if tHrp and not inLobby(tHrp.Position) then
+                local sp, onScreen = cam:WorldToViewportPoint(tHrp.Position)
+                if onScreen then
+                    local px = (Vector2.new(sp.X, sp.Y) - mouse).Magnitude
+                    if px <= maxPx and (not bestPx or px < bestPx) then best, bestPx = tHrp, px end
+                end
+            end
+        end
+    end
+    return best
+end
+
 local lastThrow = 0
 local function throwKnifeAt(tHrp)
     local char, hrp, hum = getChar()
@@ -455,7 +476,13 @@ local function bombJump()
     if fb then
         local prev = char:FindFirstChildOfClass("Tool")
         hum:EquipTool(fb)
-        pcall(function() fb.Remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 3, 0)), 50) end)
+        if cfg.bombMode == "Legit" then
+            -- like a real player: jump, throw straight down near the top of the jump
+            if hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+            local t0 = os.clock()
+            repeat RunService.Heartbeat:Wait() until hrp.AssemblyLinearVelocity.Y < 12 or os.clock() - t0 > 0.45
+        end
+        pcall(function() fb.Remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 3.2, 0)), 50) end)
         task.delay(0.15, function()
             if cfg.autoEquipBomb and not prev then return end
             pcall(function() hum:UnequipTools() end)
@@ -463,6 +490,7 @@ local function bombJump()
             if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
         end)
     end
+    if cfg.bombMode == "Legit" then return end
     local move = hum.MoveDirection * Vector3.new(1, 0, 1)
     local look = move.Magnitude > 0.1 and move.Unit or (hrp.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
     if hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
@@ -1038,6 +1066,7 @@ Button(TCombat, "Kill All", "Teleports behind every player and stabs.", "skull",
 Toggle(TCombat, "Kill Aura", "Stabs anyone inside the range.", "killAura")
 Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 20)
 Toggle(TCombat, "Auto Throw Knife", "Throws at the closest player you can see, leading their movement.", "autoThrow")
+Dropdown(TCombat, "Throw Key", "Murderer: throws the knife at whoever is under your crosshair.", "throwKey", { "E", "R", "T" })
 Button(TCombat, "Throw Knife", "Throws at the closest visible player once.", "send", function()
     local t = nearestTarget(150, true)
     if not t then notify("No target in sight") return end
@@ -1105,6 +1134,7 @@ Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized camera flicks, e
 TLocal:Section({ Title = "Bomb Jump" })
 Button(TLocal, "Bomb Jump", "Throws your bomb at your feet and launches you.", "bomb", bombJump)
 Dropdown(TLocal, "Bomb", "Both alternates Gold and Fake.", "bombType", { "GoldBomb", "FakeBomb", "Both" })
+Dropdown(TLocal, "Bomb Jump Mode", "Legit = real bomb only, looks like a normal player. Boost = extra launch.", "bombMode", { "Legit", "Boost" })
 Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
 Toggle(TLocal, "Auto Equip Bomb", "Puts your bomb in hand once when you spawn. Unequip it whenever you want.", "autoEquipBomb")
 Toggle(TLocal, "Bomb Clutch", "Bomb jumps away when the Murderer is right on you.", "bombClutch")
@@ -1171,6 +1201,11 @@ local lastMurderer
 connect(UserInputService.InputBegan, function(input, gpe)
     if gpe then return end
     if input.KeyCode == Enum.KeyCode[cfg.bombKey] then task.spawn(bombJump) return end
+    if input.KeyCode == Enum.KeyCode[cfg.throwKey] and findTool(lp, "Knife") then
+        local t = targetNearCursor(260)
+        if t then task.spawn(throwKnifeAt, t) else notify("Nobody near your crosshair") end
+        return
+    end
     if input.KeyCode == Enum.KeyCode[cfg.shootKey] then
         local ok, why = shootMurderer()
         if not ok and why ~= "you don't have the gun" then notify("Can't shoot: " .. tostring(why)) end
