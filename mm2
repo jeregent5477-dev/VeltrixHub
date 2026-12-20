@@ -1,0 +1,1101 @@
+--[[
+    Veltrix Hub | Murder Mystery 2
+    By: ZVLQRXS
+    Discord: https://discord.gg/DvFE6cVV5N
+
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mm2"))()
+]]
+
+local SCRIPT_URL = "https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mm2"
+local DISCORD_INVITE = "https://discord.gg/DvFE6cVV5N"
+local CONFIG_FILE = "VeltrixHub/MM2Hub.json"
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+local VirtualUser = game:GetService("VirtualUser")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
+
+local env = getgenv and getgenv() or _G
+if env.VeltrixMM2Hub and env.VeltrixMM2Hub.Destroy then pcall(env.VeltrixMM2Hub.Destroy) end
+if env.VeltrixMM2 and env.VeltrixMM2.Destroy then pcall(env.VeltrixMM2.Destroy) end
+
+local lp = Players.LocalPlayer
+local Gameplay = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Gameplay")
+local CoinCollected = Gameplay:WaitForChild("CoinCollected")
+local CoinsStarted = Gameplay:WaitForChild("CoinsStarted")
+
+local alive = true
+local conns = {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+local function notify(text)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", { Title = "Veltrix Hub", Text = text, Duration = 4 })
+    end)
+end
+
+--==================================================================
+-- config
+--==================================================================
+local cfg = {
+    roleChams = false,
+    gunChams = false,
+    nameTags = false,
+    roleNotify = true,
+    autoGrabGun = false,
+    autoShoot = false,
+    shootKey = "Q",
+    killAura = false,
+    auraRange = 12,
+    farm = false,
+    farmMode = "Tween",
+    speed = 22,
+    resetWhenDone = true,
+    antiAfk = true,
+    autoRejoin = true,
+    autoExecute = true,
+    walkSpeed = 16,
+    jumpPower = 50,
+    noclip = false,
+    infJump = false,
+    hideName = false,
+}
+
+local canFile = writefile and readfile and isfile
+local function saveConfig()
+    if not canFile then return end
+    pcall(function()
+        if makefolder and isfolder and not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+    end)
+end
+local function loadConfig()
+    if not canFile then return end
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+            for k, v in pairs(data) do
+                if cfg[k] ~= nil and type(cfg[k]) == type(v) then cfg[k] = v end
+            end
+        end
+    end)
+end
+loadConfig()
+
+--==================================================================
+-- game helpers
+--==================================================================
+local function getChar(plr)
+    plr = plr or lp
+    local char = plr.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hrp and hum and hum.Health > 0 then return char, hrp, hum end
+end
+
+local function findTool(plr, name)
+    local bp = plr:FindFirstChild("Backpack")
+    return (plr.Character and plr.Character:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+end
+
+local function getMap()
+    for _, m in ipairs(workspace:GetChildren()) do
+        local cc = m:FindFirstChild("CoinContainer")
+        if cc and m:IsA("Model") then return m, cc end
+    end
+end
+
+local function findGunDrop()
+    local map = getMap()
+    local drop = (map and map:FindFirstChild("GunDrop", true)) or workspace:FindFirstChild("GunDrop", true)
+    if drop and drop:IsA("BasePart") then return drop end
+    if drop and drop:IsA("Model") then return drop.PrimaryPart or drop:FindFirstChildWhichIsA("BasePart") end
+end
+
+local roles = { murderer = nil, sheriff = nil }
+local function updateRoles()
+    roles.murderer, roles.sheriff = nil, nil
+    for _, p in ipairs(Players:GetPlayers()) do
+        if findTool(p, "Knife") then roles.murderer = p end
+        if findTool(p, "Gun") then roles.sheriff = p end
+    end
+end
+
+local function roleOf(p)
+    if roles.murderer == p then return "Murderer" end
+    if roles.sheriff == p then return "Sheriff" end
+    return "Innocent"
+end
+
+local lobbyCF, lobbySize
+local function inLobby(pos)
+    local lobby = workspace:FindFirstChild("Lobby")
+    if not lobby then return false end
+    if not lobbyCF then
+        local ok, cf, size = pcall(lobby.GetBoundingBox, lobby)
+        if not ok then return false end
+        lobbyCF, lobbySize = cf, size
+    end
+    local rel = lobbyCF:PointToObjectSpace(pos)
+    return math.abs(rel.X) <= lobbySize.X / 2 + 10
+        and math.abs(rel.Z) <= lobbySize.Z / 2 + 10
+        and math.abs(rel.Y) <= lobbySize.Y / 2 + 30
+end
+
+--==================================================================
+-- UI library (Veltrix)
+--==================================================================
+local C = {
+    bg = Color3.fromRGB(17, 17, 21),
+    side = Color3.fromRGB(21, 21, 26),
+    card = Color3.fromRGB(27, 27, 33),
+    cardHover = Color3.fromRGB(32, 32, 39),
+    stroke = Color3.fromRGB(42, 42, 52),
+    accent = Color3.fromRGB(124, 77, 255),
+    text = Color3.fromRGB(236, 236, 242),
+    sub = Color3.fromRGB(140, 140, 155),
+    off = Color3.fromRGB(52, 52, 62),
+}
+
+local function new(class, props, children)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    for _, ch in ipairs(children or {}) do ch.Parent = o end
+    return o
+end
+local function corner(r) return new("UICorner", { CornerRadius = UDim.new(0, r or 6) }) end
+local function stroke(col, t) return new("UIStroke", { Color = col or C.stroke, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }) end
+local function pad(l, r, t, b)
+    return new("UIPadding", { PaddingLeft = UDim.new(0, l), PaddingRight = UDim.new(0, r or l), PaddingTop = UDim.new(0, t or l), PaddingBottom = UDim.new(0, b or t or l) })
+end
+local function tween(o, t, props) TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play() end
+
+local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
+local screen = new("ScreenGui", {
+    Name = "VX_" .. HttpService:GenerateGUID(false):sub(1, 8),
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 999,
+    IgnoreGuiInset = true,
+})
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(screen) end end)
+screen.Parent = guiParent
+
+local fxFolder = new("Folder", { Name = "VX_fx" })
+fxFolder.Parent = guiParent
+
+local main = new("Frame", {
+    Size = UDim2.fromOffset(560, 340),
+    Position = UDim2.new(0.5, -280, 0.5, -170),
+    BackgroundColor3 = C.bg,
+    BorderSizePixel = 0,
+    Active = true,
+    Parent = screen,
+}, { corner(10), stroke(C.stroke) })
+
+-- header
+local header = new("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = main })
+new("TextLabel", {
+    Text = "Veltrix Hub", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.text,
+    TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(16, 6), Size = UDim2.new(0, 220, 0, 18), Parent = header,
+})
+new("TextLabel", {
+    Text = "Murder Mystery 2  ·  by ZVLQRXS", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(16, 23), Size = UDim2.new(0, 220, 0, 14), Parent = header,
+})
+local function headerBtn(txt, x)
+    local b = new("TextButton", {
+        Text = txt, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.sub, AutoButtonColor = false,
+        BackgroundColor3 = C.card, Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, x, 0, 10), Parent = header,
+    }, { corner(5) })
+    b.MouseEnter:Connect(function() tween(b, 0.12, { TextColor3 = C.text }) end)
+    b.MouseLeave:Connect(function() tween(b, 0.12, { TextColor3 = C.sub }) end)
+    return b
+end
+local closeBtn = headerBtn("×", -38)
+local minBtn = headerBtn("–", -70)
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromOffset(0, 42), BackgroundColor3 = C.stroke, BorderSizePixel = 0, Parent = main })
+
+-- dragging
+do
+    local dragging, dragStart, startPos
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, input.Position, main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    connect(UserInputService.InputChanged, function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+end
+
+-- sidebar
+local side = new("Frame", {
+    Size = UDim2.new(0, 150, 1, -43), Position = UDim2.fromOffset(0, 43),
+    BackgroundColor3 = C.side, BorderSizePixel = 0, Parent = main,
+}, { corner(10) })
+new("Frame", { Size = UDim2.new(0, 12, 1, 0), Position = UDim2.new(1, -12, 0, 0), BackgroundColor3 = C.side, BorderSizePixel = 0, Parent = side })
+new("Frame", { Size = UDim2.new(0, 12, 0, 12), Position = UDim2.new(0, 0, 0, 0), BackgroundColor3 = C.side, BorderSizePixel = 0, Parent = side })
+new("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, 0, 0, 0), BackgroundColor3 = C.stroke, BorderSizePixel = 0, Parent = side })
+
+local tabList = new("Frame", { Size = UDim2.new(1, 0, 1, -60), BackgroundTransparency = 1, Parent = side }, {
+    new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
+    pad(8, 8, 10, 0),
+})
+
+-- user card
+local userCard = new("Frame", {
+    Size = UDim2.new(1, -16, 0, 44), Position = UDim2.new(0, 8, 1, -52),
+    BackgroundColor3 = C.card, BorderSizePixel = 0, Parent = side,
+}, { corner(8) })
+local avatar = new("ImageLabel", {
+    Size = UDim2.fromOffset(30, 30), Position = UDim2.fromOffset(7, 7), BackgroundColor3 = C.off,
+    Image = "", Parent = userCard,
+}, { corner(15) })
+local userName = new("TextLabel", {
+    Text = lp.DisplayName, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(44, 7), Size = UDim2.new(1, -50, 0, 15), Parent = userCard,
+})
+local userSub = new("TextLabel", {
+    Text = "@" .. lp.Name, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.sub,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(44, 22), Size = UDim2.new(1, -50, 0, 13), Parent = userCard,
+})
+task.spawn(function()
+    local ok, img = pcall(Players.GetUserThumbnailAsync, Players, lp.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+    if ok then avatar.Image = img end
+end)
+local function applyHideName()
+    if cfg.hideName then
+        userName.Text, userSub.Text, avatar.ImageTransparency = "Anonymous", "hidden", 1
+    else
+        userName.Text, userSub.Text, avatar.ImageTransparency = lp.DisplayName, "@" .. lp.Name, 0
+    end
+end
+
+local pages = new("Frame", {
+    Size = UDim2.new(1, -162, 1, -55), Position = UDim2.fromOffset(158, 49),
+    BackgroundTransparency = 1, Parent = main,
+})
+
+-- open/close bubble (mobile friendly)
+local bubble = new("TextButton", {
+    Text = "V", Font = Enum.Font.GothamBlack, TextSize = 16, TextColor3 = C.text, AutoButtonColor = false,
+    BackgroundColor3 = C.bg, Size = UDim2.fromOffset(38, 38), Position = UDim2.new(0, 14, 0.5, -19), Parent = screen,
+}, { corner(19), stroke(C.accent, 1.5) })
+
+local function setOpen(v) main.Visible = v end
+bubble.MouseButton1Click:Connect(function() setOpen(not main.Visible) end)
+minBtn.MouseButton1Click:Connect(function() setOpen(false) end)
+connect(UserInputService.InputBegan, function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then setOpen(not main.Visible) end
+end)
+
+local tabs = {}
+local activeTab
+local function selectTab(t)
+    for _, o in ipairs(tabs) do
+        o.page.Visible = o == t
+        tween(o.btn, 0.15, { BackgroundTransparency = o == t and 0 or 1, TextColor3 = o == t and C.text or C.sub })
+        o.bar.Visible = o == t
+    end
+    activeTab = t
+end
+
+local Tab = {}
+Tab.__index = Tab
+
+local function makeTab(name)
+    local btn = new("TextButton", {
+        Text = "      " .. name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.sub,
+        TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false, BackgroundColor3 = C.card,
+        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = #tabs + 1, Parent = tabList,
+    }, { corner(6) })
+    local bar = new("Frame", {
+        Size = UDim2.fromOffset(3, 14), Position = UDim2.new(0, 8, 0.5, -7), BackgroundColor3 = C.accent,
+        BorderSizePixel = 0, Visible = false, Parent = btn,
+    }, { corner(2) })
+    local page = new("ScrollingFrame", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        ScrollBarImageColor3 = C.stroke, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Visible = false, Parent = pages,
+    }, {
+        new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+        pad(2, 8, 2, 8),
+    })
+    local t = setmetatable({ btn = btn, bar = bar, page = page, order = 0 }, Tab)
+    btn.MouseButton1Click:Connect(function() selectTab(t) end)
+    table.insert(tabs, t)
+    if #tabs == 1 then selectTab(t) end
+    return t
+end
+
+function Tab:_next() self.order += 1 return self.order end
+
+function Tab:Section(text)
+    new("TextLabel", {
+        Text = string.upper(text), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.sub,
+        TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18),
+        LayoutOrder = self:_next(), Parent = self.page,
+    }, { pad(4, 0, 4, 0) })
+end
+
+local function cardBase(tab, title, desc, h)
+    local card = new("Frame", {
+        Size = UDim2.new(1, 0, 0, h or (desc and 48 or 36)), BackgroundColor3 = C.card, BorderSizePixel = 0,
+        LayoutOrder = tab:_next(), Parent = tab.page,
+    }, { corner(7), stroke(C.stroke) })
+    new("TextLabel", {
+        Text = title, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text,
+        TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, desc and 8 or 0), Size = UDim2.new(1, -90, 0, desc and 16 or (h or 36)), Parent = card,
+    })
+    if desc then
+        new("TextLabel", {
+            Text = desc, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.sub, TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(12, 25), Size = UDim2.new(1, -90, 0, 20), Parent = card,
+        })
+    end
+    return card
+end
+
+local controls = {}
+
+function Tab:Toggle(o)
+    local card = cardBase(self, o.title, o.desc)
+    local sw = new("TextButton", {
+        Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(36, 19), Position = UDim2.new(1, -48, 0.5, -9.5),
+        BackgroundColor3 = C.off, Parent = card,
+    }, { corner(10) })
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(15, 15), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = C.text, BorderSizePixel = 0, Parent = sw,
+    }, { corner(8) })
+    local state = cfg[o.flag]
+    local function render(instant)
+        local t = instant and 0 or 0.15
+        tween(sw, t, { BackgroundColor3 = state and C.accent or C.off })
+        tween(knob, t, { Position = state and UDim2.fromOffset(19, 2) or UDim2.fromOffset(2, 2) })
+    end
+    local function set(v, silent)
+        state = v
+        cfg[o.flag] = v
+        render()
+        if not silent then saveConfig() end
+        if o.callback then task.spawn(o.callback, v) end
+    end
+    sw.MouseButton1Click:Connect(function() set(not state) end)
+    render(true)
+    if state and o.callback then task.spawn(o.callback, true) end
+    controls[o.flag] = { set = set }
+    return { set = set }
+end
+
+function Tab:Button(o)
+    local card = cardBase(self, o.title, o.desc)
+    local b = new("TextButton", {
+        Text = o.label or "Run", Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = C.text, AutoButtonColor = false,
+        BackgroundColor3 = C.off, Size = UDim2.fromOffset(62, 24), Position = UDim2.new(1, -74, 0.5, -12), Parent = card,
+    }, { corner(6) })
+    b.MouseEnter:Connect(function() tween(b, 0.12, { BackgroundColor3 = C.accent }) end)
+    b.MouseLeave:Connect(function() tween(b, 0.12, { BackgroundColor3 = C.off }) end)
+    b.MouseButton1Click:Connect(function() task.spawn(o.callback) end)
+end
+
+function Tab:Slider(o)
+    local card = cardBase(self, o.title, nil, 52)
+    local value = cfg[o.flag]
+    local valLabel = new("TextLabel", {
+        Text = "", Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = C.sub, TextXAlignment = Enum.TextXAlignment.Right,
+        BackgroundTransparency = 1, Position = UDim2.new(1, -112, 0, 0), Size = UDim2.fromOffset(100, 30), Parent = card,
+    })
+    local track = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 5), Position = UDim2.new(0, 12, 0, 36), BackgroundColor3 = C.off, BorderSizePixel = 0, Parent = card,
+    }, { corner(3) })
+    local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = track }, { corner(3) })
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(11, 11), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
+        BackgroundColor3 = C.text, BorderSizePixel = 0, Parent = track,
+    }, { corner(6) })
+    local function render()
+        local a = (value - o.min) / (o.max - o.min)
+        fill.Size = UDim2.fromScale(a, 1)
+        knob.Position = UDim2.fromScale(a, 0.5)
+        valLabel.Text = tostring(value) .. (o.suffix or "")
+    end
+    local function setFromX(x)
+        local a = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        local v = math.floor(o.min + (o.max - o.min) * a + 0.5)
+        if v ~= value then
+            value = v
+            cfg[o.flag] = v
+            render()
+            if o.callback then o.callback(v) end
+        end
+    end
+    local dragging = false
+    local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), Position = UDim2.new(0, 0, 0, 28), Parent = card })
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            setFromX(input.Position.X)
+        end
+    end)
+    connect(UserInputService.InputChanged, function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(input.Position.X)
+        end
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            saveConfig()
+        end
+    end)
+    render()
+    if o.callback then task.spawn(o.callback, value) end
+end
+
+function Tab:Dropdown(o)
+    local card = cardBase(self, o.title, o.desc)
+    local value = cfg[o.flag]
+    local holder = new("Frame", {
+        Size = UDim2.fromOffset(#o.options * 66 + 4, 24), Position = UDim2.new(1, -(#o.options * 66 + 16), 0.5, -12),
+        BackgroundColor3 = C.off, Parent = card,
+    }, { corner(6), new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 2) }), pad(2, 2, 2, 2) })
+    local btns = {}
+    local function render()
+        for opt, b in pairs(btns) do
+            tween(b, 0.12, { BackgroundTransparency = opt == value and 0 or 1, TextColor3 = opt == value and C.text or C.sub })
+        end
+    end
+    for _, opt in ipairs(o.options) do
+        local b = new("TextButton", {
+            Text = opt, Font = Enum.Font.GothamMedium, TextSize = 11, AutoButtonColor = false, BackgroundColor3 = C.accent,
+            BackgroundTransparency = 1, TextColor3 = C.sub, Size = UDim2.fromOffset(64, 20), Parent = holder,
+        }, { corner(5) })
+        btns[opt] = b
+        b.MouseButton1Click:Connect(function()
+            value = opt
+            cfg[o.flag] = opt
+            render()
+            saveConfig()
+            if o.callback then o.callback(opt) end
+        end)
+    end
+    render()
+end
+
+function Tab:Info(title)
+    local card = cardBase(self, title, " ", 66)
+    local body = card:FindFirstChildWhichIsA("TextLabel", false)
+    local lines = new("TextLabel", {
+        Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub, RichText = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 26), Size = UDim2.new(1, -24, 0, 38), Parent = card,
+    })
+    return function(text) lines.Text = text end
+end
+
+--==================================================================
+-- features: chams + info
+--==================================================================
+local roleColor = {
+    Murderer = Color3.fromRGB(235, 64, 64),
+    Sheriff = Color3.fromRGB(64, 140, 255),
+    Innocent = Color3.fromRGB(70, 210, 110),
+}
+
+local chams = {}
+local tags = {}
+local gunCham
+
+local function clearVisuals()
+    for _, h in pairs(chams) do pcall(function() h:Destroy() end) end
+    for _, b in pairs(tags) do pcall(function() b:Destroy() end) end
+    table.clear(chams)
+    table.clear(tags)
+    if gunCham then pcall(function() gunCham:Destroy() end) gunCham = nil end
+end
+
+local function updateVisuals()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local char = p.Character
+            local role = roleOf(p)
+            local col = roleColor[role]
+            -- chams
+            if cfg.roleChams and char then
+                local h = chams[p]
+                if not h or h.Parent ~= fxFolder then
+                    h = new("Highlight", { FillTransparency = 0.55, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop })
+                    h.Parent = fxFolder
+                    chams[p] = h
+                end
+                h.Adornee = char
+                h.FillColor, h.OutlineColor = col, col
+            elseif chams[p] then
+                chams[p]:Destroy()
+                chams[p] = nil
+            end
+            -- name tags
+            local head = char and char:FindFirstChild("Head")
+            if cfg.nameTags and head then
+                local b = tags[p]
+                if not b or b.Parent ~= fxFolder then
+                    b = new("BillboardGui", { Size = UDim2.fromOffset(160, 34), StudsOffset = Vector3.new(0, 2.6, 0), AlwaysOnTop = true, LightInfluence = 0 })
+                    new("TextLabel", {
+                        Name = "L", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+                        TextSize = 12, TextStrokeTransparency = 0.4, RichText = true, Parent = b,
+                    })
+                    b.Parent = fxFolder
+                    tags[p] = b
+                end
+                b.Adornee = head
+                local _, myHrp = getChar()
+                local dist = myHrp and math.floor((myHrp.Position - head.Position).Magnitude) or 0
+                b.L.TextColor3 = col
+                b.L.Text = ("%s\n<font size='10'>%s · %dm</font>"):format(p.DisplayName, role, dist)
+            elseif tags[p] then
+                tags[p]:Destroy()
+                tags[p] = nil
+            end
+        end
+    end
+    for p, h in pairs(chams) do if not p.Parent then h:Destroy() chams[p] = nil end end
+    for p, b in pairs(tags) do if not p.Parent then b:Destroy() tags[p] = nil end end
+
+    local drop = cfg.gunChams and findGunDrop()
+    if drop then
+        if not gunCham or gunCham.Parent ~= fxFolder then
+            gunCham = new("Highlight", {
+                FillColor = Color3.fromRGB(255, 214, 64), OutlineColor = Color3.fromRGB(255, 214, 64),
+                FillTransparency = 0.3, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+            })
+            gunCham.Parent = fxFolder
+        end
+        gunCham.Adornee = drop
+    elseif gunCham then
+        gunCham:Destroy()
+        gunCham = nil
+    end
+end
+
+--==================================================================
+-- features: gun
+--==================================================================
+local function predictPos(hrp)
+    local v = hrp.AssemblyLinearVelocity
+    return hrp.Position + Vector3.new(v.X, math.clamp(v.Y, -20, 20), v.Z) * 0.12
+end
+
+local lastShot = 0
+local function shootMurderer()
+    updateRoles()
+    local m = roles.murderer
+    if not m or m == lp then return false, "no murderer" end
+    local _, mHrp = getChar(m)
+    local char, hrp, hum = getChar()
+    if not mHrp or not char then return false, "not alive" end
+    local gun = findTool(lp, "Gun")
+    if not gun then return false, "you don't have the gun" end
+    if gun.Parent ~= char then hum:EquipTool(gun) task.wait(0.1) end
+    local att = hrp:FindFirstChild("GunRaycastAttachment")
+    local origin = att and att.WorldCFrame or hrp.CFrame
+    local shoot = gun:FindFirstChild("Shoot")
+    if not shoot then return false, "no shoot remote" end
+    shoot:FireServer(origin, CFrame.new(predictPos(mHrp)))
+    lastShot = os.clock()
+    return true
+end
+
+local function hasLineOfSight(fromPos, target)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { lp.Character, target.Parent }
+    return workspace:Raycast(fromPos, target.Position - fromPos, params) == nil
+end
+
+local grabbing = false
+local function grabGun()
+    if grabbing then return end
+    local drop = findGunDrop()
+    local char, hrp = getChar()
+    if not drop or not char then return false end
+    if findTool(lp, "Knife") then return false end
+    grabbing = true
+    local back = hrp.CFrame
+    hrp.CFrame = drop.CFrame
+    if firetouchinterest then
+        pcall(firetouchinterest, hrp, drop, 0)
+        task.wait()
+        pcall(firetouchinterest, hrp, drop, 1)
+    end
+    local t0 = os.clock()
+    while drop.Parent and os.clock() - t0 < 0.6 do task.wait() hrp.CFrame = drop.CFrame end
+    hrp.CFrame = back
+    grabbing = false
+    return not drop.Parent
+end
+
+--==================================================================
+-- features: knife
+--==================================================================
+local lastStab = 0
+local function stab(targetPart)
+    local char, _, hum = getChar()
+    local knife = findTool(lp, "Knife")
+    if not char or not knife then return false end
+    if knife.Parent ~= char then hum:EquipTool(knife) task.wait(0.05) end
+    local events = knife:FindFirstChild("Events")
+    if not events then return false end
+    if os.clock() - lastStab < 0.9 then return false end
+    lastStab = os.clock()
+    events.KnifeStabbed:FireServer()
+    task.wait(0.05)
+    events.HandleTouched:FireServer(targetPart)
+    return true
+end
+
+local killingAll = false
+local function killAll()
+    if killingAll then return end
+    if not findTool(lp, "Knife") then notify("You're not the murderer") return end
+    killingAll = true
+    local _, hrp = getChar()
+    local back = hrp and hrp.CFrame
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp and alive then
+            local _, tHrp = getChar(p)
+            local _, myHrp = getChar()
+            if tHrp and myHrp and not inLobby(tHrp.Position) then
+                local t0 = os.clock()
+                while os.clock() - t0 < 2.5 do
+                    _, tHrp = getChar(p)
+                    _, myHrp = getChar()
+                    if not tHrp or not myHrp then break end
+                    myHrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 1.8)
+                    stab(tHrp)
+                    task.wait(0.1)
+                end
+            end
+        end
+    end
+    local _, myHrp = getChar()
+    if back and myHrp then myHrp.CFrame = back end
+    killingAll = false
+end
+
+--==================================================================
+-- features: coin farm
+--==================================================================
+local fullBags, bagCount = {}, {}
+local currentTween
+
+local function coinUsable(coin)
+    if not coin or not coin.Parent or not coin:IsA("BasePart") then return false end
+    if coin:GetAttribute("Collected") then return false end
+    if not coin:FindFirstChildOfClass("TouchTransmitter") then return false end
+    local id = coin:GetAttribute("CoinID")
+    if id and fullBags[id] then return false end
+    return true
+end
+
+local function nearestCoin(cc, pos)
+    local best, bestDist
+    for _, coin in ipairs(cc:GetChildren()) do
+        if coinUsable(coin) then
+            local d = (coin.Position - pos).Magnitude
+            if not bestDist or d < bestDist then best, bestDist = coin, d end
+        end
+    end
+    return best
+end
+
+local function anyUsable(cc)
+    for _, coin in ipairs(cc:GetChildren()) do if coinUsable(coin) then return true end end
+    return false
+end
+
+local function stopTween()
+    if currentTween then pcall(function() currentTween:Cancel() end) currentTween = nil end
+end
+
+local function tweenTo(hrp, coin)
+    local dist = (hrp.Position - coin.Position).Magnitude
+    local t = math.max(dist / math.max(cfg.speed, 1), 0.05)
+    stopTween()
+    local tw = TweenService:Create(hrp, TweenInfo.new(t, Enum.EasingStyle.Linear), { CFrame = CFrame.new(coin.Position) })
+    currentTween = tw
+    tw:Play()
+    local started = os.clock()
+    while alive and cfg.farm and tw.PlaybackState == Enum.PlaybackState.Playing do
+        if not coinUsable(coin) or not hrp.Parent then stopTween() return end
+        if os.clock() - started > t + 2 then break end
+        task.wait()
+    end
+    currentTween = nil
+end
+
+connect(CoinCollected.OnClientEvent, function(coinId, current, max)
+    if type(coinId) ~= "string" then return end
+    bagCount[coinId] = current
+    if type(current) == "number" and type(max) == "number" and max <= current then fullBags[coinId] = true end
+end)
+connect(CoinsStarted.OnClientEvent, function()
+    table.clear(fullBags)
+    table.clear(bagCount)
+end)
+
+local farming = false
+task.spawn(function()
+    while alive do
+        if not cfg.farm then
+            stopTween()
+            farming = false
+            task.wait(0.25)
+        else
+            local map, cc = getMap()
+            local char, hrp, hum = getChar()
+            if not map or not char or inLobby(hrp.Position) then
+                farming = false
+                task.wait(0.5)
+            else
+                local coin = nearestCoin(cc, hrp.Position)
+                if coin then
+                    farming = true
+                    if cfg.farmMode == "CFrame" then
+                        hrp.CFrame = CFrame.new(coin.Position)
+                        task.wait(0.12 + math.random() * 0.1)
+                    else
+                        tweenTo(hrp, coin)
+                    end
+                    local waited = 0
+                    while coinUsable(coin) and waited < 0.4 do task.wait(0.05) waited += 0.05 end
+                    if coinUsable(coin) and firetouchinterest and hrp.Parent then
+                        pcall(firetouchinterest, hrp, coin, 0)
+                        task.wait()
+                        pcall(firetouchinterest, hrp, coin, 1)
+                        task.wait(0.1)
+                    end
+                else
+                    stopTween()
+                    farming = false
+                    if cfg.resetWhenDone and next(bagCount) ~= nil and not anyUsable(cc) then
+                        notify((next(fullBags) ~= nil and "Bag full" or "No coins left") .. " - resetting")
+                        hum.Health = 0
+                        task.wait(3)
+                    else
+                        task.wait(0.3)
+                    end
+                end
+            end
+        end
+    end
+end)
+
+--==================================================================
+-- features: player
+--==================================================================
+connect(RunService.Stepped, function()
+    local char = lp.Character
+    if not char then return end
+    if (cfg.farm and farming) or cfg.noclip or killingAll then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+        end
+    end
+    if cfg.farm and currentTween then
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
+    end
+end)
+
+connect(UserInputService.JumpRequest, function()
+    if not cfg.infJump then return end
+    local _, _, hum = getChar()
+    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+local function applyMovement()
+    local _, _, hum = getChar()
+    if not hum then return end
+    if cfg.walkSpeed ~= 16 then hum.WalkSpeed = cfg.walkSpeed end
+    if cfg.jumpPower ~= 50 then
+        hum.UseJumpPower = true
+        hum.JumpPower = cfg.jumpPower
+    end
+end
+
+--==================================================================
+-- anti afk / rejoin / auto execute
+--==================================================================
+connect(lp.Idled, function()
+    if not cfg.antiAfk then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end)
+
+local queueTeleport = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport) or queueonteleport
+local queued = false
+local function queueSelf()
+    if queued or not cfg.autoExecute or not queueTeleport then return end
+    queued = true
+    pcall(queueTeleport, ('loadstring(game:HttpGet("%s"))()'):format(SCRIPT_URL))
+end
+connect(lp.OnTeleport, function(state)
+    if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress then queueSelf() end
+end)
+
+local rejoining = false
+local function rejoin()
+    if rejoining then return end
+    rejoining = true
+    saveConfig()
+    queueSelf()
+    task.spawn(function()
+        for _ = 1, 20 do
+            pcall(function()
+                if #Players:GetPlayers() <= 1 then
+                    TeleportService:Teleport(game.PlaceId, lp)
+                else
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, lp)
+                end
+            end)
+            task.wait(8)
+            pcall(function() TeleportService:Teleport(game.PlaceId, lp) end)
+            task.wait(8)
+        end
+    end)
+end
+
+local function serverHop()
+    saveConfig()
+    queueSelf()
+    local ok, body = pcall(game.HttpGet, game, ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId))
+    if ok then
+        local data = HttpService:JSONDecode(body)
+        for _, s in ipairs(data.data or {}) do
+            if s.id ~= game.JobId and s.playing < s.maxPlayers then
+                pcall(TeleportService.TeleportToPlaceInstance, TeleportService, game.PlaceId, s.id, lp)
+                return
+            end
+        end
+    end
+    TeleportService:Teleport(game.PlaceId, lp)
+end
+
+connect(GuiService.ErrorMessageChanged, function(msg)
+    if cfg.autoRejoin and msg and msg ~= "" then rejoin() end
+end)
+pcall(function()
+    local overlay = game:GetService("CoreGui"):WaitForChild("RobloxPromptGui", 5):WaitForChild("promptOverlay", 5)
+    if overlay then
+        connect(overlay.ChildAdded, function(child)
+            if cfg.autoRejoin and child.Name == "ErrorPrompt" then rejoin() end
+        end)
+    end
+end)
+connect(TeleportService.TeleportInitFailed, function(player)
+    if player == lp and rejoining then
+        task.wait(3)
+        pcall(function() TeleportService:Teleport(game.PlaceId, lp) end)
+    end
+end)
+
+--==================================================================
+-- build tabs
+--==================================================================
+local T1 = makeTab("Chams & Info")
+local setInfo = T1:Info("Round Info")
+T1:Toggle({ title = "Chams", desc = "Murderer red, Sheriff blue, Innocents green.", flag = "roleChams", callback = function(v) if not v then for p, h in pairs(chams) do h:Destroy() chams[p] = nil end end end })
+T1:Toggle({ title = "Chams Dropped Gun", desc = "Show the dropped gun in yellow.", flag = "gunChams" })
+T1:Toggle({ title = "Name Tags", desc = "Name, role and distance above every player.", flag = "nameTags", callback = function(v) if not v then for p, b in pairs(tags) do b:Destroy() tags[p] = nil end end end })
+T1:Toggle({ title = "Role Notify", desc = "Pop up who the Murderer and Sheriff are when a round starts.", flag = "roleNotify" })
+
+local T2 = makeTab("Gun")
+T2:Button({ title = "Grab Dropped Gun", desc = "Teleports to the dropped gun and back.", label = "Grab", callback = function()
+    if not findGunDrop() then notify("No gun on the floor") return end
+    if grabGun() then notify("Got the gun") end
+end })
+T2:Toggle({ title = "Auto Grab Gun", desc = "Grabs the gun as soon as the Sheriff drops it.", flag = "autoGrabGun" })
+T2:Button({ title = "Shoot Murderer", desc = "Fires at the Murderer with movement prediction.", label = "Shoot", callback = function()
+    local ok, why = shootMurderer()
+    if not ok then notify("Can't shoot: " .. tostring(why)) end
+end })
+T2:Toggle({ title = "Auto Shoot Murderer", desc = "Shoots the Murderer whenever you hold the gun and can see them.", flag = "autoShoot" })
+T2:Dropdown({ title = "Shoot Key", desc = "Press to shoot the Murderer.", options = { "Q", "E", "F" }, flag = "shootKey" })
+
+local T3 = makeTab("Knife")
+T3:Button({ title = "Kill All", desc = "Murderer only. Teleports behind every player and stabs.", label = "Kill", callback = killAll })
+T3:Toggle({ title = "Kill Aura", desc = "Murderer only. Stabs anyone inside the range.", flag = "killAura" })
+T3:Slider({ title = "Aura Range", min = 5, max = 20, suffix = " studs", flag = "auraRange" })
+
+local T4 = makeTab("Autofarm")
+local setFarmInfo = T4:Info("Coin Bag")
+T4:Toggle({ title = "Auto Farm Coins", desc = "Collects every coin it can reach each round.", flag = "farm", callback = function(v) if not v then stopTween() end end })
+T4:Dropdown({ title = "Movement", desc = "Tween glides to coins. CFrame teleports straight to them.", options = { "Tween", "CFrame" }, flag = "farmMode" })
+T4:Slider({ title = "Tween Speed", min = 10, max = 30, suffix = " studs/s", flag = "speed" })
+T4:Toggle({ title = "Reset When Done", desc = "Resets your character when your bag is full or no coins are left.", flag = "resetWhenDone" })
+T4:Toggle({ title = "Anti AFK", desc = "Stops Roblox kicking you for being idle.", flag = "antiAfk" })
+T4:Toggle({ title = "Auto Rejoin", desc = "Rejoins when you're kicked or disconnected.", flag = "autoRejoin" })
+T4:Toggle({ title = "Auto Execute", desc = "Loads Veltrix Hub again after every rejoin or teleport.", flag = "autoExecute", callback = function(v) if v then queueSelf() end end })
+
+local T5 = makeTab("Player")
+T5:Slider({ title = "WalkSpeed", min = 16, max = 60, flag = "walkSpeed", callback = function() applyMovement() end })
+T5:Slider({ title = "JumpPower", min = 50, max = 150, flag = "jumpPower", callback = function() applyMovement() end })
+T5:Toggle({ title = "Noclip", desc = "Walk through walls.", flag = "noclip" })
+T5:Toggle({ title = "Infinite Jump", desc = "Jump again in mid-air.", flag = "infJump" })
+
+local T6 = makeTab("Misc")
+T6:Button({ title = "Teleport To Lobby", label = "Go", callback = function()
+    local _, hrp = getChar()
+    local lobby = workspace:FindFirstChild("Lobby")
+    if hrp and lobby then hrp.CFrame = lobby:GetBoundingBox() + Vector3.new(0, 5, 0) end
+end })
+T6:Button({ title = "Teleport To Map", label = "Go", callback = function()
+    local map = getMap()
+    local _, hrp = getChar()
+    if map and hrp then
+        local spawns = map:FindFirstChild("Spawns")
+        local s = spawns and spawns:FindFirstChildWhichIsA("BasePart")
+        hrp.CFrame = (s and s.CFrame or map:GetBoundingBox()) + Vector3.new(0, 4, 0)
+    else
+        notify("No map loaded")
+    end
+end })
+T6:Toggle({ title = "Hide My Name", desc = "Shows Anonymous on the hub's profile card.", flag = "hideName", callback = function() applyHideName() end })
+T6:Button({ title = "Rejoin", label = "Rejoin", callback = function() saveConfig() queueSelf() TeleportService:Teleport(game.PlaceId, lp) end })
+T6:Button({ title = "Server Hop", label = "Hop", callback = serverHop })
+T6:Button({ title = "Copy Discord Invite", label = "Copy", callback = function()
+    if setclipboard then pcall(setclipboard, DISCORD_INVITE) notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
+end })
+T6:Button({ title = "Unload Veltrix Hub", label = "Unload", callback = function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end })
+
+closeBtn.MouseButton1Click:Connect(function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end)
+
+--==================================================================
+-- loops
+--==================================================================
+local lastMurderer
+connect(UserInputService.InputBegan, function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode[cfg.shootKey] then
+        local ok, why = shootMurderer()
+        if not ok and why ~= "you don't have the gun" then notify("Can't shoot: " .. tostring(why)) end
+    end
+end)
+
+connect(lp.CharacterAdded, function(char)
+    char:WaitForChild("Humanoid", 5)
+    task.wait(0.5)
+    applyMovement()
+end)
+
+task.spawn(function()
+    while alive do
+        updateRoles()
+        local ok = pcall(updateVisuals)
+
+        -- info cards
+        local m, s = roles.murderer, roles.sheriff
+        local drop = findGunDrop()
+        setInfo(("<font color='#eb4040'>Murderer</font>  %s\n<font color='#408cff'>Sheriff</font>  %s\n<font color='#ffd640'>Gun</font>  %s"):format(
+            m and m.DisplayName or "—", s and s.DisplayName or (drop and "dropped" or "—"), drop and "on the floor" or "not dropped"))
+        local bagText = {}
+        for id, n in pairs(bagCount) do table.insert(bagText, ("%s: %s%s"):format(id, tostring(n), fullBags[id] and " (full)" or "")) end
+        setFarmInfo(#bagText > 0 and table.concat(bagText, "\n") or "No coins collected this round yet.")
+
+        -- role notify
+        if cfg.roleNotify and m and m ~= lastMurderer then
+            notify(("Murderer: %s | Sheriff: %s"):format(m.DisplayName, s and s.DisplayName or "?"))
+        end
+        lastMurderer = m
+
+        -- auto grab gun
+        if cfg.autoGrabGun and drop and not grabbing and not findTool(lp, "Knife") and not findTool(lp, "Gun") then
+            local _, hrp = getChar()
+            if hrp and not inLobby(hrp.Position) then task.spawn(grabGun) end
+        end
+
+        -- auto shoot
+        if cfg.autoShoot and m and m ~= lp and findTool(lp, "Gun") and os.clock() - lastShot > 1.2 then
+            local _, mHrp = getChar(m)
+            local char, hrp = getChar()
+            if mHrp and char and not inLobby(mHrp.Position) then
+                local head = char:FindFirstChild("Head")
+                if head and hasLineOfSight(head.Position, mHrp) then task.spawn(shootMurderer) end
+            end
+        end
+
+        -- kill aura
+        if cfg.killAura and findTool(lp, "Knife") then
+            local _, hrp = getChar()
+            if hrp then
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= lp then
+                        local _, tHrp = getChar(p)
+                        if tHrp and (tHrp.Position - hrp.Position).Magnitude <= cfg.auraRange then
+                            task.spawn(stab, tHrp)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+
+        -- keep movement settings applied
+        local _, _, hum = getChar()
+        if hum then
+            if cfg.walkSpeed ~= 16 and hum.WalkSpeed ~= cfg.walkSpeed and hum.WalkSpeed > 0 then hum.WalkSpeed = cfg.walkSpeed end
+        end
+
+        task.wait(0.25)
+    end
+end)
+
+--==================================================================
+-- unload
+--==================================================================
+env.VeltrixMM2Hub = {
+    cfg = cfg,
+    Destroy = function()
+        alive = false
+        cfg.farm = false
+        stopTween()
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        table.clear(conns)
+        clearVisuals()
+        pcall(function() screen:Destroy() end)
+        pcall(function() fxFolder:Destroy() end)
+        env.VeltrixMM2Hub = nil
+    end,
+}
+
+applyHideName()
+applyMovement()
+if cfg.autoExecute then queueSelf() end
+notify("Veltrix Hub loaded | By: ZVLQRXS")
