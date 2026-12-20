@@ -443,6 +443,31 @@ local function throwKnifeAt(tHrp)
     local events, handle = knife:FindFirstChild("Events"), knife:FindFirstChild("Handle")
     if not events or not handle then return false end
     lastThrow = os.clock()
+
+    -- wind up like a real throw: face them and play the knife's own charge animation
+    local animator = hum:FindFirstChildOfClass("Animator")
+    local tracks = {}
+    for _, n in ipairs({ "ThrowCharge", "ThrowHold" }) do
+        local a = knife:FindFirstChild(n, true)
+        if a and a:IsA("Animation") and animator then
+            local ok, tr = pcall(animator.LoadAnimation, animator, a)
+            if ok and tr then table.insert(tracks, tr) end
+        end
+    end
+    if tracks[1] then tracks[1]:Play(0.05) end
+    local t0 = os.clock()
+    local windup = 0.22 + math.random() * 0.12
+    while os.clock() - t0 < windup and hrp.Parent and tHrp.Parent do
+        local flat = (tHrp.Position - hrp.Position) * Vector3.new(1, 0, 1)
+        if flat.Magnitude > 0.5 then hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flat) end
+        if tracks[2] and os.clock() - t0 > windup * 0.5 and not tracks[2].IsPlaying then
+            tracks[1]:Stop(0.05) tracks[2]:Play(0.05)
+        end
+        RunService.Heartbeat:Wait()
+    end
+    for _, tr in ipairs(tracks) do pcall(tr.Stop, tr, 0.1) end
+    if not tHrp.Parent or not hrp.Parent or knife.Parent ~= char then return false end
+
     local dist = (tHrp.Position - hrp.Position).Magnitude
     local lead = math.clamp(dist / 140, 0.05, 0.45)
     local v = tHrp.AssemblyLinearVelocity
@@ -878,7 +903,8 @@ task.spawn(function()
                 else
                     stopTween()
                     farming = false
-                    if cfg.resetWhenDone and next(bagCount) ~= nil and not anyUsable(cc) then
+                    local hasRole = findTool(lp, "Knife") or findTool(lp, "Gun")
+                    if cfg.resetWhenDone and not hasRole and next(bagCount) ~= nil and not anyUsable(cc) then
                         notify((next(fullBags) ~= nil and "Bag full" or "No coins left") .. " - resetting")
                         hum.Health = 0
                         task.wait(3)
