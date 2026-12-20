@@ -946,6 +946,37 @@ Button(TConfig, "Unload", "Turns everything off and closes Veltrix.", "power", f
 pcall(function() Window:SelectTab(1) end)
 pcall(function() Window:OnDestroy(function() if env.VeltrixMM2Hub then env.VeltrixMM2Hub.Destroy() end end) end)
 
+-- closing the window only hides it: swap WindUI's destroy-X for a hide-X
+pcall(function() Window:DisableTopbarButtons({ "Close" }) end)
+pcall(function() Window:CreateTopbarButton("Hide", "x", function() Window:Close() end, 999) end)
+
+-- "Open Menu" pill at the top of the screen while the menu is hidden
+local openGui = new("ScreenGui", { Name = "VX_open", ResetOnSpawn = false, DisplayOrder = 1000, IgnoreGuiInset = true })
+openGui.Parent = guiParent
+local openBtn = new("TextButton", {
+    AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0, 10),
+    Size = UDim2.fromOffset(138, 34),
+    BackgroundColor3 = Color3.fromRGB(24, 18, 26),
+    BackgroundTransparency = 0.1,
+    AutoButtonColor = false,
+    Text = "Open Menu",
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    TextColor3 = Color3.fromRGB(240, 236, 242),
+    Visible = false,
+    Parent = openGui,
+}, {
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }),
+    new("UIStroke", { Color = Color3.fromRGB(236, 72, 153), Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }),
+})
+openBtn.MouseButton1Click:Connect(function()
+    openBtn.Visible = false
+    pcall(function() Window:Open() end)
+end)
+pcall(function() Window:OnClose(function() openBtn.Visible = true end) end)
+pcall(function() Window:OnOpen(function() openBtn.Visible = false end) end)
+
 --==================================================================
 -- loops
 --==================================================================
@@ -1067,6 +1098,7 @@ env.VeltrixMM2Hub = {
         clearVisuals()
         env.VeltrixMM2Hub = nil
         pcall(function() Window:Destroy() end)
+        pcall(function() openGui:Destroy() end)
         pcall(function() fxFolder:Destroy() end)
         env.VeltrixMM2Hub = nil
     end,
