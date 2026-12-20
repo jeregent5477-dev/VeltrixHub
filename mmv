@@ -451,6 +451,10 @@ local function throwKnifeAt(tHrp)
     return true
 end
 
+local BOMB_CD = 22.5
+local bombUsed = {}
+local function bombReady(name) return os.clock() - (bombUsed[name] or -1e9) >= BOMB_CD end
+
 local bothFlip = false
 local function getBomb(char)
     local toys = lp.Backpack:FindFirstChild("Toys")
@@ -461,38 +465,78 @@ local function getBomb(char)
     else
         order = cfg.bombType == "FakeBomb" and { "FakeBomb", "GoldBomb" } or { "GoldBomb", "FakeBomb" }
     end
+    local soonest
     for _, name in ipairs(order) do
         local b = (toys and toys:FindFirstChild(name)) or lp.Backpack:FindFirstChild(name) or (char and char:FindFirstChild(name))
-        if b and b:FindFirstChild("Remote") then return b, toys end
+        if b and b:FindFirstChild("Remote") then
+            if bombReady(name) then return b, toys end
+            local left = BOMB_CD - (os.clock() - bombUsed[name])
+            if not soonest or left < soonest then soonest = left end
+        end
     end
+    return nil, toys, soonest
 end
 
+-- A real bomb jump: bomb at your feet while you're on the ground, then jump the
+-- frame the blast hits you. The blast and the jump stack (~95 up instead of ~50).
+-- Humans miss the frame; this waits for the blast itself, so it can't.
+local JUMP_V = 50
 local lastBomb = 0
 local function bombJump()
     local char, hrp, hum = getChar()
-    if not char or os.clock() - lastBomb < 1.5 then return end
+    if not char or os.clock() - lastBomb < 0.6 then return end
     lastBomb = os.clock()
-    local fb, toys = getBomb(char)
+    local fb, toys, cdLeft = getBomb(char)
+    if not fb then
+        if cdLeft then notify(("Bomb recharging: %ds"):format(math.ceil(cdLeft))) end
+        if cfg.bombMode ~= "Boost" then return end
+    end
+
+    local move = hum.MoveDirection * Vector3.new(1, 0, 1)
+    local look = move.Magnitude > 0.1 and move.Unit or (hrp.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+
     if fb then
         local prev = char:FindFirstChildOfClass("Tool")
-        hum:EquipTool(fb)
-        if cfg.bombMode == "Legit" then
-            -- like a real player: jump, throw straight down near the top of the jump
-            if hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-            local t0 = os.clock()
-            repeat RunService.Heartbeat:Wait() until hrp.AssemblyLinearVelocity.Y < 12 or os.clock() - t0 > 0.45
-        end
-        pcall(function() fb.Remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 3.2, 0)), 50) end)
-        task.delay(0.15, function()
+        if fb.Parent ~= char then hum:EquipTool(fb) RunService.Heartbeat:Wait() end
+        local groundY = hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2
+        local feet = hrp.Position * Vector3.new(1, 0, 1) + Vector3.new(0, groundY, 0) + look * 1.5
+        bombUsed[fb.Name] = os.clock()
+        pcall(function() fb.Remote:FireServer(CFrame.new(feet), 50) end)
+
+        task.delay(0.12, function()
             if cfg.autoEquipBomb and not prev then return end
             pcall(function() hum:UnequipTools() end)
             if toys and fb.Parent ~= toys then pcall(function() fb.Parent = toys end) end
             if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
         end)
+
+        -- wait for the blast: an Explosion near us, or our velocity kicked up by it
+        local hit, t0 = false, os.clock()
+        local lastVy = hrp.AssemblyLinearVelocity.Y
+        local ec = workspace.DescendantAdded:Connect(function(d)
+            if d:IsA("Explosion") and (d.Position - hrp.Position).Magnitude < 18 then hit = true end
+        end)
+        while not hit and os.clock() - t0 < 1.4 and hrp.Parent do
+            RunService.Heartbeat:Wait()
+            local vy = hrp.AssemblyLinearVelocity.Y
+            if vy - lastVy > 25 and hum:GetState() ~= Enum.HumanoidStateType.Jumping then hit = true end
+            lastVy = vy
+        end
+        ec:Disconnect()
+
+        if hit and hrp.Parent then
+            -- the jump, on the exact frame of the blast
+            local v = hrp.AssemblyLinearVelocity
+            local up = math.max(v.Y, 40) + JUMP_V
+            local fwd = Vector3.new(v.X, 0, v.Z)
+            if fwd.Magnitude < 20 then fwd = look * 20 end
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            hrp.AssemblyLinearVelocity = Vector3.new(fwd.X, up, fwd.Z)
+            return
+        end
+        if cfg.bombMode ~= "Boost" then return end
     end
-    if cfg.bombMode == "Legit" then return end
-    local move = hum.MoveDirection * Vector3.new(1, 0, 1)
-    local look = move.Magnitude > 0.1 and move.Unit or (hrp.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+
     if hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
     RunService.Heartbeat:Wait()
     if hrp.Parent then hrp.AssemblyLinearVelocity = Vector3.new(look.X * 38, 92, look.Z * 38) end
@@ -1134,7 +1178,7 @@ Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized camera flicks, e
 TLocal:Section({ Title = "Bomb Jump" })
 Button(TLocal, "Bomb Jump", "Throws your bomb at your feet and launches you.", "bomb", bombJump)
 Dropdown(TLocal, "Bomb", "Both alternates Gold and Fake.", "bombType", { "GoldBomb", "FakeBomb", "Both" })
-Dropdown(TLocal, "Bomb Jump Mode", "Legit = real bomb only, looks like a normal player. Boost = extra launch.", "bombMode", { "Legit", "Boost" })
+Dropdown(TLocal, "Bomb Jump Mode", "Legit = real bomb, perfect jump on the blast. Boost = also launches if the bomb fails.", "bombMode", { "Legit", "Boost" })
 Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
 Toggle(TLocal, "Auto Equip Bomb", "Puts your bomb in hand once when you spawn. Unequip it whenever you want.", "autoEquipBomb")
 Toggle(TLocal, "Bomb Clutch", "Bomb jumps away when the Murderer is right on you.", "bombClutch")
