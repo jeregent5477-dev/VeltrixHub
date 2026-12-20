@@ -243,6 +243,15 @@ Tab:Button({
     Callback = function() if env.VeltrixTypeRacer then env.VeltrixTypeRacer.Destroy() end end,
 })
 
+pcall(function() Window:SelectTab(1) end)
+
+env.VeltrixTypeRacerToggle = function(v)
+    if v == nil then v = not cfg.autoType end
+    cfg.autoType = v
+    pcall(function() autoToggle:Set(cfg.autoType) end)
+    return cfg.autoType
+end
+
 connect(UserInputService.InputBegan, function(input)
     if input.KeyCode == Enum.KeyCode[cfg.toggleKey] then
         cfg.autoType = not cfg.autoType
@@ -277,6 +286,7 @@ env.VeltrixTypeRacer = {
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         pcall(function() Window:Destroy() end)
         env.VeltrixTypeRacer = nil
+        env.VeltrixTypeRacerToggle = nil
     end,
 }
 
