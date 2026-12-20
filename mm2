@@ -63,6 +63,7 @@ local cfg = {
     bombKey = "B",
     bombClutch = false,
     autoEquipBomb = false,
+    wallhop = false,
     speed = 22,
     resetWhenDone = true,
     antiAfk = true,
@@ -785,6 +786,83 @@ local function bombJump()
     hrp.AssemblyLinearVelocity = Vector3.new(look.X * 32, 82, look.Z * 32)
 end
 
+
+-- auto wallhop (humanized): hold Space against a wall
+local whBusy, whNext = false, 0
+local whParams = RaycastParams.new()
+whParams.FilterType = Enum.RaycastFilterType.Exclude
+whParams.IgnoreWater = true
+
+local function whRand(a, b) return a + math.random() * (b - a) end
+
+local function whFindWall(char, hrp, hum)
+    whParams.FilterDescendantsInstances = { char }
+    local dirs = {}
+    local look = hrp.CFrame.LookVector * Vector3.new(1, 0, 1)
+    if look.Magnitude > 0.01 then table.insert(dirs, look.Unit) end
+    local md = hum.MoveDirection * Vector3.new(1, 0, 1)
+    if md.Magnitude > 0.01 then table.insert(dirs, md.Unit) end
+    local camLook = workspace.CurrentCamera.CFrame.LookVector * Vector3.new(1, 0, 1)
+    if camLook.Magnitude > 0.01 then table.insert(dirs, camLook.Unit) end
+    for _, d in ipairs(dirs) do
+        for _, yOff in ipairs({ -1.2, 0, 1.2 }) do
+            local hit = workspace:Raycast(hrp.Position + Vector3.new(0, yOff, 0), d * 2.4, whParams)
+            if hit and hit.Instance and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.35 then return hit end
+        end
+    end
+end
+
+local function whTurn(hrp, totalDeg, frames, locked)
+    local done = 0
+    for i = 1, frames do
+        local target = totalDeg * (1 - (1 - i / frames) ^ 3)
+        local step = target - done
+        done = target
+        local cam = workspace.CurrentCamera
+        cam.CFrame = cam.CFrame * CFrame.Angles(0, math.rad(step), 0)
+        if not locked and hrp.Parent then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(step), 0) end
+        RunService.RenderStepped:Wait()
+    end
+end
+
+local function whJumpVelocity(hum)
+    if hum.UseJumpPower then return hum.JumpPower end
+    return math.sqrt(2 * workspace.Gravity * hum.JumpHeight)
+end
+
+local function whHop(hrp, hum, wall)
+    whBusy = true
+    local look = workspace.CurrentCamera.CFrame.LookVector * Vector3.new(1, 0, 1)
+    local n = wall.Normal * Vector3.new(1, 0, 1)
+    local sign = ((look:Cross(n)).Y >= 0) and -1 or 1
+    local angle = whRand(35, 48)
+    local locked = UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+    task.wait(whRand(0.005, 0.03))
+    if hrp.Parent and hum.Health > 0 then
+        whTurn(hrp, sign * angle, math.random(2, 3), locked)
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        RunService.Heartbeat:Wait()
+        if hrp.Parent and hrp.AssemblyLinearVelocity.Y < whJumpVelocity(hum) * 0.6 then
+            local v = hrp.AssemblyLinearVelocity
+            hrp.AssemblyLinearVelocity = Vector3.new(v.X, whJumpVelocity(hum), v.Z)
+        end
+        task.wait(whRand(0.03, 0.07))
+        whTurn(hrp, -sign * angle * whRand(0.9, 1.0), math.random(3, 5), locked)
+    end
+    whNext = os.clock() + whRand(0.18, 0.26)
+    whBusy = false
+end
+
+connect(RunService.Heartbeat, function()
+    if not cfg.wallhop or whBusy or os.clock() < whNext then return end
+    if not UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:GetFocusedTextBox() then return end
+    local char, hrp, hum = getChar()
+    if not char or hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+    if hrp.AssemblyLinearVelocity.Y > 6 then return end
+    local wall = whFindWall(char, hrp, hum)
+    if wall then task.spawn(whHop, hrp, hum, wall) end
+end)
+
 --==================================================================
 -- features: coin farm
 --==================================================================
@@ -1092,6 +1170,7 @@ T6:Slider({ title = "WalkSpeed", min = 16, max = 60, flag = "walkSpeed", callbac
 T6:Slider({ title = "JumpPower", min = 50, max = 150, flag = "jumpPower", callback = function() applyMovement() end })
 T6:Toggle({ title = "Noclip", desc = "Walk through walls.", flag = "noclip" })
 T6:Toggle({ title = "Infinite Jump", desc = "Jump again in mid-air.", flag = "infJump" })
+T6:Toggle({ title = "Auto Wallhop", desc = "Hold Space on a wall. Humanized camera flicks, every hop lands.", flag = "wallhop" })
 T6:Section("Bomb Jump")
 T6:Button({ title = "Bomb Jump", desc = "Throws your Fake Bomb at your feet and launches you.", icon = "▲", callback = bombJump })
 T6:Dropdown({ title = "Bomb Key", desc = "Press to bomb jump.", options = { "B", "G", "V" }, flag = "bombKey" })
