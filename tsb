@@ -160,6 +160,7 @@ end
 
 local currentTarget = nil
 local lastPick = 0
+local skipUntil = setmetatable({}, { __mode = "k" })
 
 local function serverNow()
 	return workspace:GetServerTimeNow()
@@ -196,7 +197,7 @@ local function pickTarget(myRoot)
 	local best, bestScore, bh, br = nil, math.huge, nil, nil
 	for _, m in ipairs(candidates()) do
 		local hum, root = validTarget(m)
-		if hum then
+		if hum and (skipUntil[m] or 0) < now then
 			local d = (root.Position - myRoot.Position).Magnitude
 			if d <= cfg.maxRange then
 				local score = d
@@ -356,6 +357,8 @@ local state = {
 	lastBlock = 0,
 	lastUlt = 0,
 	retreating = false,
+	stuckSince = nil,
+	lastJump = 0,
 	status = "idle",
 }
 
@@ -523,12 +526,32 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 	-- movement
 	if not state.retreating and cfg.chase and dist > cfg.attackRange - 1 then
 		keyDown(Enum.KeyCode.W)
+		-- stuck on a wall or ledge: jump, then give up on this target for a bit
+		local v = myRoot.AssemblyLinearVelocity
+		if Vector3.new(v.X, 0, v.Z).Magnitude < 4 then
+			state.stuckSince = state.stuckSince or now
+			local stuckFor = now - state.stuckSince
+			if stuckFor > 0.35 and now - state.lastJump > 0.7 then
+				state.lastJump = now
+				tapKey(Enum.KeyCode.Space)
+			end
+			if stuckFor > 1.8 then
+				skipUntil[target] = now + 6
+				currentTarget = nil
+				state.stuckSince = nil
+				state.status = "blocked by a wall, switching target"
+				return
+			end
+		else
+			state.stuckSince = nil
+		end
 		if cfg.dash and dist >= cfg.dashMin and dist <= cfg.dashMax and now - state.lastDash > 2.2 then
 			state.lastDash = now
 			tapKey(Enum.KeyCode.Q)
 		end
 	elseif not state.retreating then
 		keyUp(Enum.KeyCode.W)
+		state.stuckSince = nil
 	end
 
 	if not state.retreating then
