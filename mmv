@@ -78,6 +78,7 @@ local cfg = {
     bombMode = "Legit",
     clickBomb = true,
     throwKey = "E",
+    throwStyle = "Legit",
     jukeRange = 14,
     fallClutch = true,
     speed = 22,
@@ -433,8 +434,78 @@ local function targetNearCursor(maxPx)
     return best
 end
 
+-- legit throw: press and hold the game's own throw key while aiming, like MM2
+local VIM = game:GetService("VirtualInputManager")
+local throwing = false
+
+local function gameThrowKey()
+    local pg = lp:FindFirstChildOfClass("PlayerGui")
+    local ctx = pg and pg:FindFirstChild("InputContext")
+    local gp = ctx and ctx:FindFirstChild("GameplayContext")
+    local act = gp and gp:FindFirstChild("Throw")
+    local kb = act and act:FindFirstChild("KeyboardBinding")
+    local ok, kc = pcall(function() return kb and kb.KeyCode end)
+    if ok and typeof(kc) == "EnumItem" and kc ~= Enum.KeyCode.None then return kc end
+    return nil
+end
+
+local function aimAt(pos)
+    local cam = workspace.CurrentCamera
+    if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+        local c = cam.CFrame
+        cam.CFrame = c:Lerp(CFrame.lookAt(c.Position, pos), 0.5)
+    else
+        local sp, onScreen = cam:WorldToViewportPoint(pos)
+        if onScreen then pcall(function() VIM:SendMouseMoveEvent(sp.X, sp.Y, game) end) end
+    end
+end
+
+local function leadPos(tHrp, fromPos)
+    local dist = (tHrp.Position - fromPos).Magnitude
+    local lead = math.clamp(dist / 140, 0.05, 0.45)
+    local v = tHrp.AssemblyLinearVelocity
+    return tHrp.Position + Vector3.new(v.X, 0, v.Z) * lead
+end
+
+local function legitKeyThrow(tHrp, key)
+    local char, hrp, hum = getChar()
+    local knife = findTool(lp, "Knife")
+    if throwing or not char or not knife or not tHrp then return false end
+    throwing = true
+    if knife.Parent ~= char then hum:EquipTool(knife) task.wait(0.12 + math.random() * 0.08) end
+    task.wait(0.06 + math.random() * 0.1)
+    local hold = 0.22 + math.random() * 0.16
+    pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
+    local t0 = os.clock()
+    while os.clock() - t0 < hold and tHrp.Parent and hrp.Parent do
+        aimAt(leadPos(tHrp, hrp.Position))
+        RunService.RenderStepped:Wait()
+    end
+    aimAt(leadPos(tHrp, hrp.Position))
+    pcall(function() VIM:SendKeyEvent(false, key, false, game) end)
+    task.wait(0.4)
+    throwing = false
+    return true
+end
+
 local lastThrow = 0
+local throwKnifeAtRemote
 local function throwKnifeAt(tHrp)
+    if cfg.throwStyle == "Legit" then
+        local key = gameThrowKey()
+        if key then
+            local knife = findTool(lp, "Knife")
+            local cd = (tonumber(knife and knife:GetAttribute("ThrowSpeed")) or 1) * 2 + 0.4
+            if throwing or os.clock() - lastThrow < cd then return false end
+            lastThrow = os.clock()
+            task.spawn(legitKeyThrow, tHrp, key)
+            return true
+        end
+    end
+    return throwKnifeAtRemote(tHrp)
+end
+
+throwKnifeAtRemote = function(tHrp)
     local char, hrp, hum = getChar()
     local knife = findTool(lp, "Knife")
     if not char or not knife or not tHrp then return false end
@@ -1138,6 +1209,7 @@ Toggle(TCombat, "Kill Aura", "Stabs anyone inside the range.", "killAura")
 Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 20)
 Toggle(TCombat, "Auto Throw Knife", "Throws at the closest player you can see, leading their movement.", "autoThrow")
 Dropdown(TCombat, "Throw Key", "Murderer: throws the knife at whoever is under your crosshair.", "throwKey", { "E", "R", "T" })
+Dropdown(TCombat, "Throw Style", "Legit presses the game's real throw key and aims like a player. Instant throws straight away.", "throwStyle", { "Legit", "Instant" })
 Button(TCombat, "Throw Knife", "Throws at the closest visible player once.", "send", function()
     local t = nearestTarget(150, true)
     if not t then notify("No target in sight") return end
@@ -1281,7 +1353,8 @@ connect(UserInputService.InputBegan, function(input, gpe)
             return
         end
     end
-    if input.KeyCode == Enum.KeyCode[cfg.throwKey] and findTool(lp, "Knife") then
+    if input.KeyCode == Enum.KeyCode[cfg.throwKey] and findTool(lp, "Knife") and not throwing
+        and not (cfg.throwStyle == "Legit" and gameThrowKey() == input.KeyCode) then
         local t = targetNearCursor(260)
         if t then task.spawn(throwKnifeAt, t) else notify("Nobody near your crosshair") end
         return
@@ -1335,9 +1408,12 @@ task.spawn(function()
         end
 
         -- auto throw knife
-        if cfg.autoThrow and findTool(lp, "Knife") and not killingAll then
+        if cfg.autoThrow and findTool(lp, "Knife") and not killingAll and not throwing then
             local t = nearestTarget(120, true)
-            if t then task.spawn(throwKnifeAt, t) end
+            if t then
+                local _, onScreen = workspace.CurrentCamera:WorldToViewportPoint(t.Position)
+                if onScreen or cfg.throwStyle ~= "Legit" then task.spawn(throwKnifeAt, t) end
+            end
         end
 
         -- bomb clutch: launch away when the murderer gets close
