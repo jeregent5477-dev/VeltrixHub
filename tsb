@@ -35,13 +35,13 @@ local cfg = {
 	camSmooth = 0.22, -- 0..1 per frame toward the target
 	chase = true,
 	maxRange = 200, -- studs to look for a target
-	attackRange = 5.5, -- studs to start M1
+	attackRange = 6, -- studs to start M1
 	m1 = true,
 	m1Delay = 0.3, -- seconds between clicks
 	comboHits = 4,
 	comboPause = 0.85, -- pause after a full combo, like a real player
 	dash = true,
-	dashMin = 9,
+	dashMin = 7,
 	dashMax = 35,
 	skills = true,
 	ult = true, -- awaken (G) as soon as the bar is full and a fight is on
@@ -437,6 +437,8 @@ local state = {
 	stuckSince = nil,
 	lastJump = 0,
 	lastEvasive = 0,
+	wasDefending = false,
+	punishUntil = 0,
 	status = "idle",
 }
 
@@ -532,10 +534,19 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 	-- holding a block / mid-juke
 	if now < state.blockingUntil then
 		keyUp(Enum.KeyCode.W)
+		state.wasDefending = true
 		return
 	elseif held[Enum.KeyCode.F] then
 		keyUp(Enum.KeyCode.F)
 	end
+	-- coming out of a block / juke / evasive: their string just ended, punish it right now
+	if state.wasDefending then
+		state.wasDefending = false
+		state.punishUntil = now + 1.2
+		state.pauseUntil = 0
+		state.hits = 0
+	end
+	local punishing = now < state.punishUntil
 
 	-- getting comboed: burn the evasive dash out (Q with a side held), like a real player would
 	if cfg.evasive and hitsWithin(1.1) >= cfg.evasiveHits and evasiveReady(ch) and now - state.lastEvasive > 1 then
@@ -681,11 +692,31 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 			.. " (" .. math.floor(dist) .. " studs)"
 	end
 
+	-- punish window: dash straight into them and open with a move if one is up
+	if punishing and dist > cfg.attackRange and dist <= 16 then
+		if dist > 7 and now - state.lastDash > 1.2 then
+			state.lastDash = now
+			keyDown(Enum.KeyCode.W)
+			tapKey(Enum.KeyCode.Q)
+		end
+		if cfg.skills and dist <= 10 and now - state.lastSkill > 0.9 then
+			local code = nextReadySkill()
+			if code then
+				tapKey(code)
+				state.lastSkill = now
+				state.punishUntil = 0
+				state.pauseUntil = now + 0.5
+				state.status = "punish move on " .. target.Name
+				return
+			end
+		end
+	end
+
 	-- attack: M1 string, moves dropped in to extend it, moves into a block
 	if dist <= cfg.attackRange and now >= state.pauseUntil then
 		local enemyBlocking = target:GetAttribute("Blocking") == true
 		local wantMove = cfg.skills and now - state.lastSkill > 0.9
-			and (state.hits >= cfg.comboHits - 1 or enemyBlocking)
+			and (state.hits >= cfg.comboHits - 1 or enemyBlocking or punishing)
 		if wantMove then
 			local code = nextReadySkill()
 			if code then
