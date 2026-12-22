@@ -46,7 +46,7 @@ local cfg = {
 	skills = true,
 	ult = true, -- awaken (G) as soon as the bar is full and a fight is on
 	ultLowHp = 0.45, -- or when you drop under this share of health, to turn the fight
-	blockCooldown = 0.9, -- min gap between blocks so it never sits on F forever
+	blockCooldown = 0.6, -- min gap between blocks so it never sits on F forever
 	skillKeys = "1,2,3,4",
 	block = true,
 	blockRange = 10,
@@ -57,6 +57,8 @@ local cfg = {
 	skipFriends = true,
 	toggleKey = "K",
 	retreat = true,
+	evasive = true, -- dash out of combos with the 30s evasive
+	evasiveHits = 2, -- hits taken within ~1s before it escapes
 	retreatHp = 0.3, -- back off under this share of health (unless ult is ready)
 }
 
@@ -161,6 +163,8 @@ end
 local currentTarget = nil
 local lastPick = 0
 local skipUntil = setmetatable({}, { __mode = "k" })
+local lastAttacker = nil -- set by the health watcher further down
+local lastAttackerAt = 0
 
 local function serverNow()
 	return workspace:GetServerTimeNow()
@@ -186,6 +190,13 @@ end
 
 local function pickTarget(myRoot)
 	local now = os.clock()
+	if lastAttacker and now - lastAttackerAt < 2 and lastAttacker ~= currentTarget
+		and validTarget(lastAttacker) and (skipUntil[lastAttacker] or 0) < now then
+		currentTarget = lastAttacker
+		lastPick = now
+		local hum, root = validTarget(lastAttacker)
+		return lastAttacker, hum, root
+	end
 	if currentTarget and now - lastPick < 0.4 then
 		local hum, root = validTarget(currentTarget)
 		if hum and (root.Position - myRoot.Position).Magnitude <= cfg.maxRange then
@@ -343,6 +354,72 @@ for _, plr in ipairs(Players:GetPlayers()) do
 end
 track(Players.PlayerAdded:Connect(hookPlayer))
 
+-- who is hitting me: every health drop is logged, and the closest enemy facing me is the attacker
+local hitLog = {}
+
+local function nearestFacingEnemy(myRoot, range)
+	local best, bestD = nil, range
+	for _, m in ipairs(candidates()) do
+		local _, root = validTarget(m)
+		if root then
+			local offset = myRoot.Position - root.Position
+			local d = offset.Magnitude
+			if d < bestD and (d < 4 or root.CFrame.LookVector:Dot(offset.Unit) > 0.2) then
+				best, bestD = m, d
+			end
+		end
+	end
+	return best
+end
+
+local function watchMyHealth(ch)
+	local hum = ch:WaitForChild("Humanoid", 10)
+	if not hum then
+		return
+	end
+	local last = hum.Health
+	track(hum.HealthChanged:Connect(function(v)
+		if v < last - 0.5 then
+			local now = os.clock()
+			hitLog[#hitLog + 1] = now
+			if #hitLog > 12 then
+				table.remove(hitLog, 1)
+			end
+			local root = ch:FindFirstChild("HumanoidRootPart")
+			local who = root and nearestFacingEnemy(root, 25)
+			if who then
+				lastAttacker, lastAttackerAt = who, now
+			end
+		end
+		last = v
+	end))
+end
+if lp.Character then
+	task.spawn(watchMyHealth, lp.Character)
+end
+track(lp.CharacterAdded:Connect(function(ch)
+	table.clear(hitLog)
+	watchMyHealth(ch)
+end))
+
+local function hitsWithin(sec)
+	local n, now = 0, os.clock()
+	for i = #hitLog, 1, -1 do
+		if now - hitLog[i] <= sec then
+			n += 1
+		else
+			break
+		end
+	end
+	return n
+end
+
+-- the escape dash while stunned ("evasive") has a 30s cooldown, stamped as JustEvasived (server time)
+local function evasiveReady(ch)
+	local t = ch:GetAttribute("JustEvasived")
+	return type(t) ~= "number" or workspace:GetServerTimeNow() - t > 30.2
+end
+
 -------------------------------------------------------------------------------
 -- farm loop
 -------------------------------------------------------------------------------
@@ -359,8 +436,19 @@ local state = {
 	retreating = false,
 	stuckSince = nil,
 	lastJump = 0,
+	lastEvasive = 0,
 	status = "idle",
 }
+
+-- the game flags HoldingM1 / Holding<Move> on a character while it is swinging or casting
+local function isWindingUp(model)
+	for name, v in pairs(model:GetAttributes()) do
+		if v == true and string.sub(name, 1, 7) == "Holding" and name ~= "HoldingSpace" then
+			return true
+		end
+	end
+	return false
+end
 
 local function threatNear(myRoot)
 	local clockNow = os.clock()
@@ -370,7 +458,7 @@ local function threatNear(myRoot)
 			local offset = myRoot.Position - root.Position
 			if offset.Magnitude <= cfg.blockRange then
 				local facing = root.CFrame.LookVector:Dot(offset.Unit)
-				local swung = attackedAgo(m) < 0.25
+				local swung = attackedAgo(m) < 0.3 or isWindingUp(m)
 				-- animation fallback, only for short one-shot attack anims
 				local t = lastSwing[m]
 				if not swung and t and clockNow - t < 0.15 then
@@ -447,6 +535,40 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 		return
 	elseif held[Enum.KeyCode.F] then
 		keyUp(Enum.KeyCode.F)
+	end
+
+	-- getting comboed: burn the evasive dash out (Q with a side held), like a real player would
+	if cfg.evasive and hitsWithin(1.1) >= cfg.evasiveHits and evasiveReady(ch) and now - state.lastEvasive > 1 then
+		state.lastEvasive = now
+		keyUp(Enum.KeyCode.W)
+		keyUp(Enum.KeyCode.S)
+		local side = (math.random() < 0.5) and Enum.KeyCode.A or Enum.KeyCode.D
+		keyDown(side)
+		tapKey(Enum.KeyCode.Q)
+		task.delay(0.12, function()
+			tapKey(Enum.KeyCode.Q)
+		end)
+		task.delay(0.35, function()
+			keyUp(side)
+		end)
+		table.clear(hitLog)
+		state.hits = 0
+		state.blockingUntil = now + 0.4
+		state.pauseUntil = now + 0.4
+		state.lastBlock = now - cfg.blockCooldown -- free to block right after landing
+		state.status = "evasive out of a combo"
+		return
+	end
+
+	-- just got hit and can't escape: hold block between their hits instead of eating the rest
+	if cfg.block and hitsWithin(0.6) >= 1 and now - state.lastClick > 0.35 and now - state.lastBlock >= 0.35 then
+		state.lastBlock = now
+		keyUp(Enum.KeyCode.W)
+		keyDown(Enum.KeyCode.F)
+		state.hits = 0
+		state.blockingUntil = now + cfg.blockTime
+		state.status = "blocking their combo"
+		return
 	end
 
 	-- defence first: block or juke a swing that is coming at you
@@ -732,6 +854,8 @@ local TBlock = Window:Tab({ Title = "Block", Icon = "shield" })
 Toggle(TBlock, "Auto Block", "Holds F when someone close swings at you.", "block")
 Slider(TBlock, "Block Range", "Studs.", "blockRange", 4, 20, 1)
 Slider(TBlock, "Block Time", "Seconds to hold F.", "blockTime", 0.2, 1.5, 0.05)
+Toggle(TBlock, "Auto Evasive", "When you get comboed, dashes out with the evasive (30s cooldown).", "evasive")
+Slider(TBlock, "Evasive After Hits", "Hits taken in about a second before it escapes.", "evasiveHits", 1, 4, 1)
 Toggle(TBlock, "Back Off When Low", "Under the health line it backs away and dash-escapes instead of trading hits.", "retreat")
 Slider(TBlock, "Back Off Under", "Share of health.", "retreatHp", 0.1, 0.6, 0.05)
 Slider(TBlock, "Block Cooldown", "Seconds before it can block again.", "blockCooldown", 0.3, 3, 0.05)
@@ -857,6 +981,7 @@ G.VELTRIX_TSB = {
 		G.VELTRIX_TSB = nil
 	end,
 	cfg = cfg,
+	state = state,
 }
 
 notify("Loaded - K toggles the farm, RightShift the menu")
