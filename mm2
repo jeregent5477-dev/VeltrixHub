@@ -65,10 +65,9 @@ local cfg = {
     farm = false,
     farmMode = "Under",
     autoThrow = false,
-    bombKey = "B",
-    bombClutch = false,
-    autoEquipBomb = false,
-    wallhop = false,
+    underLevel = "Map Floor",
+    avoidMurderer = true,
+    avoidRange = 22,
     speed = 22,
     resetWhenDone = true,
     antiAfk = true,
@@ -91,7 +90,6 @@ local function saveConfig()
 end
 local function loadConfig()
 if cfg.farmMode == "Tween" then cfg.farmMode = "Regular" end
-if cfg.shootKey == cfg.bombKey then cfg.bombKey = "B" end
     if not canFile then return end
     pcall(function()
         if isfile(CONFIG_FILE) then
@@ -422,104 +420,49 @@ local function throwKnifeAt(tHrp)
     return true
 end
 
-local lastBomb = 0
-local function bombJump()
+--==================================================================
+-- fling
+--==================================================================
+local flinging = false
+local function flingPlayer(target, label)
+    if flinging then return end
+    if not target or target == lp then notify("No " .. label .. " found") return end
     local char, hrp, hum = getChar()
-    if not char or os.clock() - lastBomb < 1.5 then return end
-    lastBomb = os.clock()
-    local toys = lp.Backpack:FindFirstChild("Toys")
-    local fb = (toys and toys:FindFirstChild("FakeBomb")) or lp.Backpack:FindFirstChild("FakeBomb") or char:FindFirstChild("FakeBomb")
-    if fb and fb:FindFirstChild("Remote") then
-        local prev = char:FindFirstChildOfClass("Tool")
-        hum:EquipTool(fb)
-        pcall(function() fb.Remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 3, 0)), 50) end)
-        task.delay(0.15, function()
-            if cfg.autoEquipBomb then return end
-            pcall(function() hum:UnequipTools() end)
-            if toys and fb.Parent ~= toys then pcall(function() fb.Parent = toys end) end
-            if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
-        end)
-    end
-    local look = hrp.CFrame.LookVector * Vector3.new(1, 0, 1)
-    hrp.AssemblyLinearVelocity = Vector3.new(look.X * 32, 82, look.Z * 32)
-end
-
-
--- auto wallhop (humanized): hold Space against a wall
-local whBusy, whNext = false, 0
-local whParams = RaycastParams.new()
-whParams.FilterType = Enum.RaycastFilterType.Exclude
-whParams.IgnoreWater = true
-
-local function whRand(a, b) return a + math.random() * (b - a) end
-
-local function whFindWall(char, hrp, hum)
-    whParams.FilterDescendantsInstances = { char }
-    local dirs = {}
-    local look = hrp.CFrame.LookVector * Vector3.new(1, 0, 1)
-    if look.Magnitude > 0.01 then table.insert(dirs, look.Unit) end
-    local md = hum.MoveDirection * Vector3.new(1, 0, 1)
-    if md.Magnitude > 0.01 then table.insert(dirs, md.Unit) end
-    local camLook = workspace.CurrentCamera.CFrame.LookVector * Vector3.new(1, 0, 1)
-    if camLook.Magnitude > 0.01 then table.insert(dirs, camLook.Unit) end
-    for _, d in ipairs(dirs) do
-        for _, yOff in ipairs({ -1.2, 0, 1.2 }) do
-            local hit = workspace:Raycast(hrp.Position + Vector3.new(0, yOff, 0), d * 2.4, whParams)
-            if hit and hit.Instance and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.35 then return hit end
+    local _, tHrp = getChar(target)
+    if not hrp or not tHrp or inLobby(tHrp.Position) then notify("No " .. label .. " to fling") return end
+    flinging = true
+    local back = hrp.CFrame
+    local props = {}
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then
+            props[p] = p.CustomPhysicalProperties
+            p.CustomPhysicalProperties = PhysicalProperties.new(100, 0.3, 0.5)
         end
     end
-end
-
-local function whTurn(hrp, totalDeg, frames, locked)
-    local done = 0
-    for i = 1, frames do
-        local target = totalDeg * (1 - (1 - i / frames) ^ 3)
-        local step = target - done
-        done = target
-        local cam = workspace.CurrentCamera
-        cam.CFrame = cam.CFrame * CFrame.Angles(0, math.rad(step), 0)
-        if not locked and hrp.Parent then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(step), 0) end
-        RunService.RenderStepped:Wait()
-    end
-end
-
-local function whJumpVelocity(hum)
-    if hum.UseJumpPower then return hum.JumpPower end
-    return math.sqrt(2 * workspace.Gravity * hum.JumpHeight)
-end
-
-local function whHop(hrp, hum, wall)
-    whBusy = true
-    local look = workspace.CurrentCamera.CFrame.LookVector * Vector3.new(1, 0, 1)
-    local n = wall.Normal * Vector3.new(1, 0, 1)
-    local sign = ((look:Cross(n)).Y >= 0) and -1 or 1
-    local angle = whRand(35, 48)
-    local locked = UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
-    task.wait(whRand(0.005, 0.03))
-    if hrp.Parent and hum.Health > 0 then
-        whTurn(hrp, sign * angle, math.random(2, 3), locked)
-        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    local spin = Instance.new("BodyAngularVelocity")
+    spin.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    spin.P = math.huge
+    spin.AngularVelocity = Vector3.new(0, 9e4, 0)
+    spin.Parent = hrp
+    local t0 = os.clock()
+    while alive and os.clock() - t0 < 2.5 and hrp.Parent and tHrp.Parent do
+        local v = tHrp.AssemblyLinearVelocity
+        if v.Magnitude > 120 then break end
+        hrp.CFrame = CFrame.new(tHrp.Position + v * 0.12) * hrp.CFrame.Rotation
         RunService.Heartbeat:Wait()
-        if hrp.Parent and hrp.AssemblyLinearVelocity.Y < whJumpVelocity(hum) * 0.6 then
-            local v = hrp.AssemblyLinearVelocity
-            hrp.AssemblyLinearVelocity = Vector3.new(v.X, whJumpVelocity(hum), v.Z)
-        end
-        task.wait(whRand(0.03, 0.07))
-        whTurn(hrp, -sign * angle * whRand(0.9, 1.0), math.random(3, 5), locked)
     end
-    whNext = os.clock() + whRand(0.18, 0.26)
-    whBusy = false
+    spin:Destroy()
+    for p, cp in pairs(props) do if p.Parent then p.CustomPhysicalProperties = cp end end
+    if hrp.Parent then
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.CFrame = back
+    end
+    task.delay(0.2, function()
+        if hrp.Parent then hrp.AssemblyAngularVelocity = Vector3.zero hrp.AssemblyLinearVelocity = Vector3.zero end
+    end)
+    flinging = false
 end
-
-connect(RunService.Heartbeat, function()
-    if not cfg.wallhop or whBusy or os.clock() < whNext then return end
-    if not UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:GetFocusedTextBox() then return end
-    local char, hrp, hum = getChar()
-    if not char or hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
-    if hrp.AssemblyLinearVelocity.Y > 6 then return end
-    local wall = whFindWall(char, hrp, hum)
-    if wall then task.spawn(whHop, hrp, hum, wall) end
-end)
 
 --==================================================================
 -- features: coin farm
@@ -536,10 +479,23 @@ local function coinUsable(coin)
     return true
 end
 
+local function murdererPos()
+    local m = roles.murderer
+    if not m or m == lp then return nil end
+    local _, mHrp = getChar(m)
+    return mHrp and mHrp.Position or nil
+end
+
+local function coinSafe(coin, mPos)
+    if not cfg.avoidMurderer or not mPos then return true end
+    return (coin.Position - mPos).Magnitude > cfg.avoidRange
+end
+
 local function nearestCoin(cc, pos)
+    local mPos = murdererPos()
     local best, bestDist
     for _, coin in ipairs(cc:GetChildren()) do
-        if coinUsable(coin) then
+        if coinUsable(coin) and coinSafe(coin, mPos) then
             local d = (coin.Position - pos).Magnitude
             if not bestDist or d < bestDist then best, bestDist = coin, d end
         end
@@ -567,6 +523,7 @@ local function tweenTo(hrp, coin, pos)
     local started = os.clock()
     while alive and cfg.farm and tw.PlaybackState == Enum.PlaybackState.Playing do
         if not coinUsable(coin) or not hrp.Parent then stopTween() return end
+        if not coinSafe(coin, murdererPos()) then stopTween() return "unsafe" end
         if os.clock() - started > t + 2 then break end
         task.wait()
     end
@@ -584,7 +541,25 @@ connect(CoinsStarted.OnClientEvent, function()
 end)
 
 local farming = false
-local UNDER_DEPTH = 9
+local SHALLOW_DEPTH = 9
+
+local floorCache = {}
+local function mapFloorY(map)
+    if floorCache[map] then return floorCache[map] end
+    local ok, cf, size = pcall(map.GetBoundingBox, map)
+    if not ok then return nil end
+    local y = cf.Position.Y - size.Y / 2
+    floorCache[map] = y
+    return y
+end
+
+-- the height we travel at while under the map
+local function underY(map, coin)
+    if cfg.underLevel == "Shallow" then return coin.Position.Y - SHALLOW_DEPTH end
+    local floor = mapFloorY(map) or (coin.Position.Y - SHALLOW_DEPTH)
+    local depth = cfg.underLevel == "Deep" and 40 or 8
+    return math.max(floor - depth, workspace.FallenPartsDestroyHeight + 60)
+end
 task.spawn(function()
     while alive do
         if not cfg.farm then
@@ -606,26 +581,47 @@ task.spawn(function()
                         hrp.CFrame = CFrame.new(coin.Position)
                         task.wait(0.12 + math.random() * 0.1)
                     elseif under then
-                        -- travel below the map, pop up only to touch the coin
-                        if hrp.Position.Y > coin.Position.Y - UNDER_DEPTH + 1 then
-                            hrp.CFrame = CFrame.new(hrp.Position.X, coin.Position.Y - UNDER_DEPTH, hrp.Position.Z)
+                        -- stay under the whole map, even for coins upstairs; pop up only to touch
+                        local y = underY(map, coin)
+                        if math.abs(hrp.Position.Y - y) > 1 then
+                            hrp.CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z)
                         end
-                        tweenTo(hrp, coin, coin.Position - Vector3.new(0, UNDER_DEPTH, 0))
-                        if coinUsable(coin) and hrp.Parent then hrp.CFrame = CFrame.new(coin.Position) end
+                        local r = tweenTo(hrp, coin, Vector3.new(coin.Position.X, y, coin.Position.Z))
+                        if r ~= "unsafe" and coinUsable(coin) and coinSafe(coin, murdererPos()) and hrp.Parent then
+                            hrp.CFrame = CFrame.new(coin.Position)
+                            if firetouchinterest then
+                                pcall(firetouchinterest, hrp, coin, 0)
+                                task.wait()
+                                pcall(firetouchinterest, hrp, coin, 1)
+                            end
+                            local waited = 0
+                            while coinUsable(coin) and waited < 0.15 do task.wait(0.03) waited += 0.03 end
+                        end
+                        if hrp.Parent then
+                            hrp.CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z)
+                        end
                     else
                         tweenTo(hrp, coin)
                     end
-                    local waited = 0
-                    while coinUsable(coin) and waited < 0.4 do task.wait(0.05) waited += 0.05 end
-                    if coinUsable(coin) and firetouchinterest and hrp.Parent then
-                        pcall(firetouchinterest, hrp, coin, 0)
-                        task.wait()
-                        pcall(firetouchinterest, hrp, coin, 1)
-                        task.wait(0.1)
+                    if not under then
+                        local waited = 0
+                        while coinUsable(coin) and waited < 0.4 do task.wait(0.05) waited += 0.05 end
+                        if coinUsable(coin) and firetouchinterest and hrp.Parent then
+                            pcall(firetouchinterest, hrp, coin, 0)
+                            task.wait()
+                            pcall(firetouchinterest, hrp, coin, 1)
+                            task.wait(0.1)
+                        end
                     end
-                    if under and hrp.Parent then
-                        hrp.CFrame = CFrame.new(hrp.Position - Vector3.new(0, UNDER_DEPTH, 0))
+                elseif anyUsable(cc) then
+                    -- coins left, but all of them are next to the Murderer: hide and wait
+                    stopTween()
+                    farming = cfg.farmMode == "Under"
+                    if farming then
+                        local y = (mapFloorY(map) or hrp.Position.Y) - (cfg.underLevel == "Deep" and 40 or 8)
+                        if hrp.Position.Y > y + 1 then hrp.CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z) end
                     end
+                    task.wait(0.25)
                 else
                     stopTween()
                     farming = false
@@ -861,6 +857,15 @@ Button(TCombat, "Throw Knife", "Throws at the closest visible player once.", "se
     if not t then notify("No target in sight") return end
     if not throwKnifeAt(t) then notify("Knife not ready") end
 end)
+TCombat:Section({ Title = "Fling" })
+Button(TCombat, "Fling Murderer", "Spins into the Murderer and launches them, then puts you back.", "wind", function()
+    updateRoles()
+    task.spawn(flingPlayer, roles.murderer, "Murderer")
+end)
+Button(TCombat, "Fling Sheriff", "Spins into the Sheriff and launches them, then puts you back.", "wind", function()
+    updateRoles()
+    task.spawn(flingPlayer, roles.sheriff, "Sheriff")
+end)
 
 -- Teleport
 local TTp = Window:Tab({ Title = "Teleport", Icon = "map-pin" })
@@ -910,6 +915,9 @@ local function setFarmInfo(text)
 end
 Toggle(TFarm, "Auto Farm Coins", "Collects every coin it can reach each round.", "farm", function(v) if not v then stopTween() end end)
 Dropdown(TFarm, "Movement", "Under travels below the map so the Murderer can't reach you.", "farmMode", { "Regular", "Under", "CFrame" })
+Dropdown(TFarm, "Under Level", "How far under. Shallow = just under each coin. Map Floor = under the whole map, upstairs too. Deep = far below.", "underLevel", { "Shallow", "Map Floor", "Deep" })
+Toggle(TFarm, "Avoid Murderer", "Skips coins near the Murderer and backs off if they come close.", "avoidMurderer")
+Slider(TFarm, "Avoid Range", "Studs to keep between the Murderer and the coin you go for.", "avoidRange", 10, 40)
 Slider(TFarm, "Tween Speed", "Studs per second.", "speed", 10, 30)
 Toggle(TFarm, "Reset When Done", "Resets when your bag is full or no coins are left.", "resetWhenDone")
 
@@ -919,12 +927,6 @@ Slider(TLocal, "WalkSpeed", nil, "walkSpeed", 16, 60, function() applyMovement()
 Slider(TLocal, "JumpPower", nil, "jumpPower", 50, 150, function() applyMovement() end)
 Toggle(TLocal, "Noclip", "Walk through walls.", "noclip")
 Toggle(TLocal, "Infinite Jump", "Jump again in mid-air.", "infJump")
-Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized camera flicks, every hop lands.", "wallhop")
-TLocal:Section({ Title = "Bomb Jump" })
-Button(TLocal, "Bomb Jump", "Throws your Fake Bomb at your feet and launches you.", "bomb", bombJump)
-Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
-Toggle(TLocal, "Auto Equip Bomb", "Keeps your Fake Bomb in hand when you're holding nothing else.", "autoEquipBomb")
-Toggle(TLocal, "Bomb Clutch", "Bomb jumps away when the Murderer gets close.", "bombClutch")
 
 -- Misc
 local TMisc = Window:Tab({ Title = "Misc", Icon = "settings-2" })
@@ -983,7 +985,6 @@ pcall(function() Window:OnOpen(function() openBtn.Visible = false end) end)
 local lastMurderer
 connect(UserInputService.InputBegan, function(input, gpe)
     if gpe then return end
-    if input.KeyCode == Enum.KeyCode[cfg.bombKey] then task.spawn(bombJump) return end
     if input.KeyCode == Enum.KeyCode[cfg.shootKey] then
         local ok, why = shootMurderer()
         if not ok and why ~= "you don't have the gun" then notify("Can't shoot: " .. tostring(why)) end
@@ -1036,25 +1037,6 @@ task.spawn(function()
         if cfg.autoThrow and findTool(lp, "Knife") and not killingAll then
             local t = nearestTarget(120, true)
             if t then task.spawn(throwKnifeAt, t) end
-        end
-
-        -- bomb clutch: launch away when the murderer gets close
-        if cfg.bombClutch and m and m ~= lp then
-            local _, mHrp = getChar(m)
-            local _, hrp = getChar()
-            if mHrp and hrp and not inLobby(hrp.Position) and (mHrp.Position - hrp.Position).Magnitude <= 11 then
-                task.spawn(bombJump)
-            end
-        end
-
-        -- auto equip bomb (only when nothing else is in hand)
-        if cfg.autoEquipBomb then
-            local char, hrp, hum = getChar()
-            if char and not char:FindFirstChildOfClass("Tool") then
-                local toys = lp.Backpack:FindFirstChild("Toys")
-                local fb = (toys and toys:FindFirstChild("FakeBomb")) or lp.Backpack:FindFirstChild("FakeBomb")
-                if fb then pcall(hum.EquipTool, hum, fb) end
-            end
         end
 
         -- kill aura
