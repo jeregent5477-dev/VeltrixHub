@@ -65,6 +65,9 @@ local cfg = {
     farm = false,
     farmMode = "Under",
     autoThrow = false,
+    throwStyle = "Legit",
+    hitbox = false,
+    hitboxSize = 8,
     underLevel = "Map Floor",
     avoidMurderer = true,
     avoidRange = 22,
@@ -401,8 +404,59 @@ local function nearestTarget(maxDist, needSight)
     return best
 end
 
+local VIM = game:GetService("VirtualInputManager")
+local throwing = false
+
+local function aimAt(pos)
+    local cam = workspace.CurrentCamera
+    if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+        local c = cam.CFrame
+        cam.CFrame = c:Lerp(CFrame.lookAt(c.Position, pos), 0.5)
+    else
+        local sp, onScreen = cam:WorldToViewportPoint(pos)
+        if onScreen then pcall(function() VIM:SendMouseMoveEvent(sp.X, sp.Y, game) end) end
+    end
+end
+
+local function leadPos(tHrp, fromPos)
+    local dist = (tHrp.Position - fromPos).Magnitude
+    local lead = math.clamp(dist / 140, 0.05, 0.45)
+    local v = tHrp.AssemblyLinearVelocity
+    return tHrp.Position + Vector3.new(v.X, 0, v.Z) * lead
+end
+
+-- presses and holds E (the game's real throw key) while aiming, then lets go
+local function legitThrow(tHrp)
+    local char, hrp, hum = getChar()
+    local knife = findTool(lp, "Knife")
+    if throwing or not char or not knife or not tHrp then return false end
+    throwing = true
+    if knife.Parent ~= char then hum:EquipTool(knife) task.wait(0.12 + math.random() * 0.08) end
+    task.wait(0.06 + math.random() * 0.1)
+    local hold = 0.22 + math.random() * 0.16
+    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
+    local t0 = os.clock()
+    while os.clock() - t0 < hold and tHrp.Parent and hrp.Parent do
+        aimAt(leadPos(tHrp, hrp.Position))
+        RunService.RenderStepped:Wait()
+    end
+    aimAt(leadPos(tHrp, hrp.Position))
+    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
+    task.wait(0.4)
+    throwing = false
+    return true
+end
+
 local lastThrow = 0
 local function throwKnifeAt(tHrp)
+    if cfg.throwStyle == "Legit" then
+        local knife = findTool(lp, "Knife")
+        local cd = (tonumber(knife and knife:GetAttribute("ThrowSpeed")) or 1) * 2 + 0.4
+        if os.clock() - lastThrow < cd then return false end
+        lastThrow = os.clock()
+        task.spawn(legitThrow, tHrp)
+        return true
+    end
     local char, hrp, hum = getChar()
     local knife = findTool(lp, "Knife")
     if not char or not knife or not tHrp then return false end
@@ -419,6 +473,43 @@ local function throwKnifeAt(tHrp)
     events.KnifeThrown:FireServer(handle.CFrame, CFrame.new(aim))
     return true
 end
+
+--==================================================================
+-- hitbox expander (murderer): bigger enemy hitboxes so your stab connects from further
+--==================================================================
+local hitboxOrig = {}
+local function restoreHitboxes()
+    for part, orig in pairs(hitboxOrig) do
+        if part.Parent then
+            part.Size = orig.Size
+            part.Transparency = orig.Transparency
+            part.CanCollide = orig.CanCollide
+        end
+        hitboxOrig[part] = nil
+    end
+end
+connect(RunService.Heartbeat, function()
+    if not (cfg.hitbox and findTool(lp, "Knife")) then
+        if next(hitboxOrig) then restoreHitboxes() end
+        return
+    end
+    local size = Vector3.new(cfg.hitboxSize, cfg.hitboxSize, cfg.hitboxSize)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local _, tHrp = getChar(p)
+            if tHrp then
+                if not hitboxOrig[tHrp] then
+                    hitboxOrig[tHrp] = { Size = tHrp.Size, Transparency = tHrp.Transparency, CanCollide = tHrp.CanCollide }
+                end
+                if tHrp.Size ~= size then
+                    tHrp.Size = size
+                    tHrp.Transparency = 0.8
+                    tHrp.CanCollide = false
+                end
+            end
+        end
+    end
+end)
 
 --==================================================================
 -- fling
@@ -859,6 +950,9 @@ Button(TCombat, "Kill All", "Teleports behind every player and stabs.", "skull",
 Toggle(TCombat, "Kill Aura", "Stabs anyone inside the range.", "killAura")
 Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 20)
 Toggle(TCombat, "Auto Throw Knife", "Throws at the closest player you can see, leading their movement.", "autoThrow")
+Dropdown(TCombat, "Throw Style", "Legit holds your real E key and aims like a player. Instant throws straight away.", "throwStyle", { "Legit", "Instant" })
+Toggle(TCombat, "Hitbox Expander", "Makes everyone's hitbox bigger while you hold the knife, so stabs land from further.", "hitbox")
+Slider(TCombat, "Hitbox Size", "Studs. Normal is 2. Too big may stop stabs registering.", "hitboxSize", 3, 15)
 Button(TCombat, "Throw Knife", "Throws at the closest visible player once.", "send", function()
     local t = nearestTarget(150, true)
     if not t then notify("No target in sight") return end
@@ -1041,9 +1135,12 @@ task.spawn(function()
         end
 
         -- auto throw knife
-        if cfg.autoThrow and findTool(lp, "Knife") and not killingAll then
+        if cfg.autoThrow and findTool(lp, "Knife") and not killingAll and not throwing then
             local t = nearestTarget(120, true)
-            if t then task.spawn(throwKnifeAt, t) end
+            if t then
+                local _, onScreen = workspace.CurrentCamera:WorldToViewportPoint(t.Position)
+                if onScreen or cfg.throwStyle ~= "Legit" then task.spawn(throwKnifeAt, t) end
+            end
         end
 
         -- kill aura
@@ -1082,6 +1179,7 @@ env.VeltrixMM2Hub = {
         alive = false
         cfg.farm = false
         stopTween()
+        pcall(restoreHitboxes)
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         table.clear(conns)
         clearVisuals()
