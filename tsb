@@ -1,0 +1,674 @@
+-- Veltrix // The Strongest Battlegrounds (placeId 10449761463)
+-- By: ZVLQRXS
+-- Legit-style kill farm: turns your camera to the target, holds W to walk there,
+-- clicks M1 combos on the target, blocks (F) when someone swings at you, dashes (Q)
+-- to close gaps, side-dash jukes (A/D + Q), optional skills (1-4). Real input only: no body movers, no speed
+-- edits, no spoofed remotes (the game's client AC flags body movers on your root).
+-- RightShift / Veltrix button / Open Menu pill toggles the menu. K toggles the farm.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local VIM = game:GetService("VirtualInputManager")
+
+local PLACE_ID = 10449761463
+local G = getgenv()
+
+if G.VELTRIX_TSB and G.VELTRIX_TSB.destroy then
+	pcall(G.VELTRIX_TSB.destroy)
+end
+if game.PlaceId ~= PLACE_ID then
+	warn("[Veltrix TSB] not in The Strongest Battlegrounds, placeId", game.PlaceId)
+	return
+end
+
+local lp = Players.LocalPlayer
+local CONFIG_FILE = "veltrix_tsb.json"
+
+-------------------------------------------------------------------------------
+-- config
+-------------------------------------------------------------------------------
+local cfg = {
+	farm = false,
+	camLock = true,
+	camSmooth = 0.22, -- 0..1 per frame toward the target
+	chase = true,
+	maxRange = 200, -- studs to look for a target
+	attackRange = 5.5, -- studs to start M1
+	m1 = true,
+	m1Delay = 0.3, -- seconds between clicks
+	comboHits = 4,
+	comboPause = 0.85, -- pause after a full combo, like a real player
+	dash = true,
+	dashMin = 12,
+	dashMax = 35,
+	skills = false,
+	skillKeys = "1,2,3,4",
+	block = true,
+	blockRange = 10,
+	blockTime = 0.5,
+	juke = true,
+	jukeChance = 0.4, -- when both are on: chance to side-dash instead of block
+	playersOnly = true,
+	skipFriends = true,
+	toggleKey = "K",
+}
+
+local function loadConfig()
+	if not (isfile and readfile) then
+		return
+	end
+	local ok, data = pcall(function()
+		if isfile(CONFIG_FILE) then
+			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+		end
+	end)
+	if ok and type(data) == "table" then
+		for k, v in pairs(data) do
+			if cfg[k] ~= nil and type(cfg[k]) == type(v) and k ~= "farm" then
+				cfg[k] = v
+			end
+		end
+	end
+end
+
+local function saveConfig()
+	if not writefile then
+		return false
+	end
+	return pcall(writefile, CONFIG_FILE, HttpService:JSONEncode(cfg))
+end
+
+loadConfig()
+
+-------------------------------------------------------------------------------
+-- helpers
+-------------------------------------------------------------------------------
+local conns = {}
+local function track(c)
+	conns[#conns + 1] = c
+	return c
+end
+
+local function myParts()
+	local ch = lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not (hum and root) or hum.Health <= 0 then
+		return nil
+	end
+	return ch, hum, root
+end
+
+local friendCache = {}
+local function isFriend(plr)
+	local v = friendCache[plr.UserId]
+	if v == nil then
+		local ok, res = pcall(function()
+			return lp:IsFriendsWith(plr.UserId)
+		end)
+		v = ok and res or false
+		friendCache[plr.UserId] = v
+	end
+	return v
+end
+
+local function validTarget(model)
+	if not model or not model.Parent then
+		return nil
+	end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if not (hum and root) or hum.Health <= 0 then
+		return nil
+	end
+	if model:FindFirstChildOfClass("ForceField") then
+		return nil
+	end
+	local p = root.Position
+	if p.X ~= p.X or math.abs(p.Y) > 5000 then
+		return nil
+	end
+	return hum, root
+end
+
+local function candidates()
+	local list = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= lp and plr.Character and not (cfg.skipFriends and isFriend(plr)) then
+			list[#list + 1] = plr.Character
+		end
+	end
+	if not cfg.playersOnly then
+		local live = workspace:FindFirstChild("Live")
+		if live then
+			for _, m in ipairs(live:GetChildren()) do
+				if m:IsA("Model") and m ~= lp.Character and not Players:GetPlayerFromCharacter(m) then
+					list[#list + 1] = m
+				end
+			end
+		end
+	end
+	return list
+end
+
+local currentTarget = nil
+
+local function pickTarget(myRoot)
+	if currentTarget then
+		local hum, root = validTarget(currentTarget)
+		if hum and (root.Position - myRoot.Position).Magnitude <= cfg.maxRange then
+			return currentTarget, hum, root
+		end
+		currentTarget = nil
+	end
+	local best, bestD, bh, br = nil, cfg.maxRange, nil, nil
+	for _, m in ipairs(candidates()) do
+		local hum, root = validTarget(m)
+		if hum then
+			local d = (root.Position - myRoot.Position).Magnitude
+			if d < bestD then
+				best, bestD, bh, br = m, d, hum, root
+			end
+		end
+	end
+	currentTarget = best
+	return best, bh, br
+end
+
+-------------------------------------------------------------------------------
+-- real input
+-------------------------------------------------------------------------------
+local held = {}
+
+local function keyDown(code)
+	if not held[code] then
+		held[code] = true
+		VIM:SendKeyEvent(true, code, false, game)
+	end
+end
+
+local function keyUp(code)
+	if held[code] then
+		held[code] = nil
+		VIM:SendKeyEvent(false, code, false, game)
+	end
+end
+
+local function tapKey(code)
+	VIM:SendKeyEvent(true, code, false, game)
+	task.delay(0.05, function()
+		VIM:SendKeyEvent(false, code, false, game)
+	end)
+end
+
+local function releaseAll()
+	for code in pairs(held) do
+		VIM:SendKeyEvent(false, code, false, game)
+	end
+	table.clear(held)
+end
+
+local function clickAt(x, y)
+	VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+	task.delay(0.04, function()
+		VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+	end)
+end
+
+local function keyFromString(s)
+	local map = {
+		["1"] = Enum.KeyCode.One,
+		["2"] = Enum.KeyCode.Two,
+		["3"] = Enum.KeyCode.Three,
+		["4"] = Enum.KeyCode.Four,
+	}
+	return map[s]
+end
+
+-------------------------------------------------------------------------------
+-- enemy swing detection (for auto block)
+-------------------------------------------------------------------------------
+local lastSwing = setmetatable({}, { __mode = "k" })
+local hooked = setmetatable({}, { __mode = "k" })
+
+local function hookAnimator(model)
+	local hum = model and model:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	if not animator or hooked[animator] then
+		return
+	end
+	hooked[animator] = true
+	track(animator.AnimationPlayed:Connect(function(t)
+		local pr = t.Priority
+		if (pr == Enum.AnimationPriority.Action or pr == Enum.AnimationPriority.Action2
+			or pr == Enum.AnimationPriority.Action3 or pr == Enum.AnimationPriority.Action4)
+			and not t.Looped then
+			lastSwing[model] = os.clock()
+		end
+	end))
+end
+
+local function hookPlayer(plr)
+	if plr == lp then
+		return
+	end
+	if plr.Character then
+		task.spawn(hookAnimator, plr.Character)
+	end
+	track(plr.CharacterAdded:Connect(function(ch)
+		ch:WaitForChild("Humanoid", 5)
+		task.wait(0.5)
+		hookAnimator(ch)
+	end))
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	hookPlayer(plr)
+end
+track(Players.PlayerAdded:Connect(hookPlayer))
+
+-------------------------------------------------------------------------------
+-- farm loop
+-------------------------------------------------------------------------------
+local state = {
+	lastClick = 0,
+	hits = 0,
+	pauseUntil = 0,
+	blockingUntil = 0,
+	lastDash = 0,
+	skillIdx = 0,
+	lastSkill = 0,
+}
+
+local function threatNear(myRoot)
+	for _, m in ipairs(candidates()) do
+		local _, root = validTarget(m)
+		local t = lastSwing[m]
+		if root and t and os.clock() - t < 0.18 then
+			local offset = myRoot.Position - root.Position
+			if offset.Magnitude <= cfg.blockRange then
+				local facing = root.CFrame.LookVector:Dot(offset.Unit)
+				if facing > 0.35 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function stopFarm()
+	releaseAll()
+	currentTarget = nil
+end
+
+local camera = workspace.CurrentCamera
+
+local function aimCamera(targetPos, myRoot)
+	camera = workspace.CurrentCamera
+	local camPos = camera.CFrame.Position
+	local focus = myRoot.Position + Vector3.new(0, 1.5, 0)
+	local dist = (camPos - focus).Magnitude
+	if dist < 0.6 then
+		-- first person: just turn in place
+		local want = CFrame.lookAt(camPos, targetPos)
+		camera.CFrame = camera.CFrame:Lerp(want, cfg.camSmooth)
+		return
+	end
+	local flat = Vector3.new(targetPos.X - focus.X, 0, targetPos.Z - focus.Z)
+	if flat.Magnitude < 0.1 then
+		return
+	end
+	local height = (camPos - focus).Y
+	local back = -flat.Unit * math.sqrt(math.max(dist * dist - height * height, 1))
+	local wantPos = focus + back + Vector3.new(0, height, 0)
+	local want = CFrame.lookAt(wantPos, targetPos)
+	camera.CFrame = camera.CFrame:Lerp(want, cfg.camSmooth)
+end
+
+track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value + 1, function()
+	if not cfg.farm then
+		return
+	end
+	local ch, hum, myRoot = myParts()
+	if not ch then
+		stopFarm()
+		return
+	end
+	local target, thum, troot = pickTarget(myRoot)
+	if not target then
+		keyUp(Enum.KeyCode.W)
+		return
+	end
+	local now = os.clock()
+	local targetPos = troot.Position
+	local dist = (targetPos - myRoot.Position).Magnitude
+
+	if cfg.camLock then
+		aimCamera(targetPos, myRoot)
+	end
+
+	-- block / juke
+	if now < state.blockingUntil then
+		keyUp(Enum.KeyCode.W)
+		return
+	elseif held[Enum.KeyCode.F] then
+		keyUp(Enum.KeyCode.F)
+	end
+	if (cfg.block or cfg.juke) and now >= state.blockingUntil and threatNear(myRoot) then
+		keyUp(Enum.KeyCode.W)
+		state.hits = 0
+		local canJuke = cfg.juke and now - state.lastDash > 2.2
+		local doJuke = canJuke and (not cfg.block or math.random() < cfg.jukeChance)
+		if doJuke then
+			-- side dash: hold A or D and tap Q, then come back in
+			state.lastDash = now
+			local side = (math.random() < 0.5) and Enum.KeyCode.A or Enum.KeyCode.D
+			keyDown(side)
+			tapKey(Enum.KeyCode.Q)
+			task.delay(0.3, function()
+				keyUp(side)
+			end)
+			state.blockingUntil = now + 0.35
+			state.pauseUntil = now + 0.35
+			return
+		elseif cfg.block then
+			keyDown(Enum.KeyCode.F)
+			state.blockingUntil = now + cfg.blockTime
+			return
+		end
+	end
+
+	-- movement
+	if cfg.chase and dist > cfg.attackRange - 1 then
+		keyDown(Enum.KeyCode.W)
+		if cfg.dash and dist >= cfg.dashMin and dist <= cfg.dashMax and now - state.lastDash > 2.2 then
+			state.lastDash = now
+			tapKey(Enum.KeyCode.Q)
+		end
+	else
+		keyUp(Enum.KeyCode.W)
+	end
+
+	-- attack
+	if dist <= cfg.attackRange and now >= state.pauseUntil then
+		if cfg.skills and state.hits >= cfg.comboHits and now - state.lastSkill > 1.2 then
+			local keys = string.split(cfg.skillKeys, ",")
+			if #keys > 0 then
+				state.skillIdx = state.skillIdx % #keys + 1
+				local code = keyFromString(string.gsub(keys[state.skillIdx], "%s", ""))
+				if code then
+					tapKey(code)
+				end
+			end
+			state.lastSkill = now
+			state.hits = 0
+			state.pauseUntil = now + cfg.comboPause
+			return
+		end
+		if cfg.m1 and now - state.lastClick >= cfg.m1Delay then
+			state.lastClick = now
+			local sp, onScreen = camera:WorldToViewportPoint(targetPos)
+			local vp = camera.ViewportSize
+			local x, y = vp.X / 2, vp.Y / 2
+			if onScreen and sp.Z > 0 and sp.X == sp.X then
+				x, y = sp.X, sp.Y
+			end
+			clickAt(x, y)
+			state.hits += 1
+			if state.hits >= cfg.comboHits and not cfg.skills then
+				state.hits = 0
+				state.pauseUntil = now + cfg.comboPause
+			end
+		end
+	end
+end) or {
+	Disconnect = function()
+		pcall(function()
+			RunService:UnbindFromRenderStep("VeltrixTSB")
+		end)
+	end,
+})
+
+-------------------------------------------------------------------------------
+-- menu: WindUI, same look as the Veltrix MM2 hub
+-------------------------------------------------------------------------------
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local function notify(text)
+	pcall(function()
+		WindUI:Notify({ Title = "Veltrix", Content = text, Duration = 4, Icon = "bell" })
+	end)
+end
+
+local Window = WindUI:CreateWindow({
+	Title = "Veltrix TSB",
+	Author = "by ZVLQRXS",
+	Icon = "ghost",
+	Folder = "VeltrixHub",
+	Size = UDim2.fromOffset(560, 420),
+	Theme = "Rose",
+	Transparent = true,
+	SideBarWidth = 170,
+	ToggleKey = Enum.KeyCode.RightShift,
+	User = { Enabled = false },
+	OpenButton = {
+		Title = "Veltrix",
+		Enabled = true,
+		Draggable = true,
+		CornerRadius = UDim.new(1, 0),
+		StrokeThickness = 2,
+		Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+	},
+})
+pcall(function()
+	Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+end)
+
+local farmToggle
+
+local function Toggle(tab, title, desc, key, cb)
+	local t = tab:Toggle({
+		Title = title,
+		Desc = desc,
+		Value = cfg[key],
+		Callback = function(v)
+			cfg[key] = v
+			if cb then
+				cb(v)
+			end
+		end,
+	})
+	return t
+end
+
+local function Slider(tab, title, desc, key, minV, maxV, stepV)
+	return tab:Slider({
+		Title = title,
+		Desc = desc,
+		Step = stepV,
+		Value = { Min = minV, Max = maxV, Default = cfg[key] },
+		Callback = function(v)
+			v = tonumber(v)
+			if v and v == v then
+				cfg[key] = math.clamp(v, minV, maxV)
+			end
+		end,
+	})
+end
+
+local function Button(tab, title, desc, icon, cb)
+	return tab:Button({
+		Title = title,
+		Desc = desc,
+		Icon = icon,
+		Callback = function()
+			task.spawn(cb)
+		end,
+	})
+end
+
+local function setFarm(v)
+	cfg.farm = v
+	if not v then
+		stopFarm()
+	end
+	notify(v and "Auto farm ON" or "Auto farm OFF")
+end
+
+-- Farm
+local TFarm = Window:Tab({ Title = "Farm", Icon = "swords" })
+farmToggle = Toggle(TFarm, "Auto Farm Kills", "Finds the closest player, walks to them and fights. K toggles it.", "farm", function(v)
+	if not v then
+		stopFarm()
+	end
+end)
+Toggle(TFarm, "Camera Lock", "Turns your camera to the target so you walk and punch at them.", "camLock")
+Slider(TFarm, "Camera Smooth", "How fast the camera turns. Low = smoother, more legit.", "camSmooth", 0.05, 1, 0.01)
+Toggle(TFarm, "Chase", "Holds W to walk to the target.", "chase")
+Slider(TFarm, "Search Range", "Studs to look for a target.", "maxRange", 30, 600, 10)
+Toggle(TFarm, "Players Only", "Off = also fights NPCs and dummies.", "playersOnly")
+Toggle(TFarm, "Skip Friends", "Never targets your Roblox friends.", "skipFriends")
+
+-- Combo
+local TCombo = Window:Tab({ Title = "Combo", Icon = "zap" })
+Toggle(TCombo, "Auto M1", "Clicks punches on the target when in range.", "m1")
+Slider(TCombo, "M1 Delay", "Seconds between punches.", "m1Delay", 0.15, 0.6, 0.01)
+Slider(TCombo, "Combo Hits", "Punches per combo before pausing.", "comboHits", 1, 6, 1)
+Slider(TCombo, "Combo Pause", "Pause after a combo, like a real player.", "comboPause", 0, 2, 0.05)
+Slider(TCombo, "Attack Range", "Studs to start punching.", "attackRange", 3, 9, 0.5)
+Toggle(TCombo, "Auto Dash", "Taps Q to close the gap.", "dash")
+Toggle(TCombo, "Use Skills", "Ends each combo with your next skill key.", "skills")
+
+-- Block
+local TBlock = Window:Tab({ Title = "Block", Icon = "shield" })
+Toggle(TBlock, "Auto Block", "Holds F when someone close swings at you.", "block")
+Slider(TBlock, "Block Range", "Studs.", "blockRange", 4, 20, 1)
+Slider(TBlock, "Block Time", "Seconds to hold F.", "blockTime", 0.2, 1.5, 0.05)
+Toggle(TBlock, "Auto Juke", "Side-dashes (A/D + Q) out of the way when someone swings, then comes back in.", "juke")
+Slider(TBlock, "Juke Chance", "With Auto Block on too: how often it jukes instead of blocking.", "jukeChance", 0, 1, 0.05)
+
+-- Config
+local TConfig = Window:Tab({ Title = "Config", Icon = "save" })
+Button(TConfig, "Save Config", "Saves settings to veltrix_tsb.json.", "check", function()
+	notify(saveConfig() and "Config saved" or "Save failed - executor has no writefile")
+end)
+Button(TConfig, "Unload", "Stops everything, lets go of every key and closes Veltrix.", "power", function()
+	if G.VELTRIX_TSB then
+		G.VELTRIX_TSB.destroy()
+	end
+end)
+
+pcall(function()
+	Window:SelectTab(1)
+end)
+pcall(function()
+	Window:DisableTopbarButtons({ "Close" })
+end)
+pcall(function()
+	Window:CreateTopbarButton("Hide", "x", function()
+		Window:Close()
+	end, 999)
+end)
+
+-- "Open Menu" pill
+local holder = Instance.new("ScreenGui")
+holder.Name = "VeltrixTSB"
+holder.ResetOnSpawn = false
+holder.IgnoreGuiInset = true
+local okParent = pcall(function()
+	holder.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not okParent then
+	holder.Parent = lp:WaitForChild("PlayerGui")
+end
+local openBtn = Instance.new("TextButton")
+openBtn.AnchorPoint = Vector2.new(0.5, 0)
+openBtn.Position = UDim2.new(0.5, 0, 0, 10)
+openBtn.Size = UDim2.fromOffset(138, 34)
+openBtn.BackgroundColor3 = Color3.fromRGB(24, 18, 26)
+openBtn.BackgroundTransparency = 0.1
+openBtn.AutoButtonColor = false
+openBtn.Text = "Open Menu"
+openBtn.Font = Enum.Font.GothamBold
+openBtn.TextSize = 13
+openBtn.TextColor3 = Color3.fromRGB(240, 236, 242)
+openBtn.Visible = false
+openBtn.Parent = holder
+do
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(1, 0)
+	c.Parent = openBtn
+	local s = Instance.new("UIStroke")
+	s.Color = Color3.fromRGB(236, 72, 153)
+	s.Thickness = 1.5
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = openBtn
+end
+openBtn.MouseButton1Click:Connect(function()
+	openBtn.Visible = false
+	pcall(function()
+		Window:Open()
+	end)
+end)
+pcall(function()
+	Window:OnClose(function()
+		openBtn.Visible = true
+	end)
+end)
+pcall(function()
+	Window:OnOpen(function()
+		openBtn.Visible = false
+	end)
+end)
+
+-- K toggles the farm
+track(UserInputService.InputBegan:Connect(function(input, gpe)
+	if gpe then
+		return
+	end
+	local ok, code = pcall(function()
+		return Enum.KeyCode[cfg.toggleKey]
+	end)
+	if ok and input.KeyCode == code then
+		setFarm(not cfg.farm)
+		pcall(function()
+			farmToggle:Set(cfg.farm)
+		end)
+	end
+end))
+
+-- stop on death / respawn so no key stays held
+track(lp.CharacterAdded:Connect(function()
+	stopFarm()
+end))
+
+-------------------------------------------------------------------------------
+-- teardown
+-------------------------------------------------------------------------------
+G.VELTRIX_TSB = {
+	destroy = function()
+		cfg.farm = false
+		releaseAll()
+		pcall(function()
+			RunService:UnbindFromRenderStep("VeltrixTSB")
+		end)
+		for _, c in ipairs(conns) do
+			pcall(function()
+				c:Disconnect()
+			end)
+		end
+		table.clear(conns)
+		holder:Destroy()
+		pcall(function()
+			Window:Destroy()
+		end)
+		G.VELTRIX_TSB = nil
+	end,
+	cfg = cfg,
+}
+
+notify("Loaded - K toggles the farm, RightShift the menu")
+print("[Veltrix TSB] loaded")
