@@ -82,6 +82,8 @@ local cfg = {
     noclip = false,
     infJump = false,
     hideName = false,
+    safeGrab = true,
+    gunNotify = true,
 }
 
 local canFile = writefile and readfile and isfile
@@ -93,7 +95,6 @@ local function saveConfig()
     end)
 end
 local function loadConfig()
-if cfg.farmMode == "Tween" then cfg.farmMode = "Regular" end
     if not canFile then return end
     pcall(function()
         if isfile(CONFIG_FILE) then
@@ -103,6 +104,8 @@ if cfg.farmMode == "Tween" then cfg.farmMode = "Regular" end
             end
         end
     end)
+    -- old saves used "Tween"
+    if cfg.farmMode == "Tween" then cfg.farmMode = "Regular" end
 end
 loadConfig()
 
@@ -313,13 +316,22 @@ local function hasLineOfSight(fromPos, target)
     return workspace:Raycast(fromPos, target.Position - fromPos, params) == nil
 end
 
+-- true when the Murderer is standing close enough to the dropped gun to catch you on it
+local function gunCamped(drop)
+    local m = roles.murderer
+    if not m or m == lp then return false end
+    local _, mHrp = getChar(m)
+    return mHrp ~= nil and (mHrp.Position - drop.Position).Magnitude <= cfg.avoidRange
+end
+
 local grabbing = false
-local function grabGun()
+local function grabGun(force)
     if grabbing then return end
     local drop = findGunDrop()
     local char, hrp = getChar()
     if not drop or not char then return false end
     if findTool(lp, "Knife") then return false end
+    if not force and cfg.safeGrab and gunCamped(drop) then return false, "camped" end
     grabbing = true
     local back = hrp.CFrame
     hrp.CFrame = drop.CFrame
@@ -781,13 +793,21 @@ connect(UserInputService.JumpRequest, function()
     if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
 end)
 
+-- moving a slider back to 16 / 50 now actually puts you back to normal
 local function applyMovement()
     local _, _, hum = getChar()
     if not hum then return end
-    if cfg.walkSpeed ~= 16 then hum.WalkSpeed = cfg.walkSpeed end
-    if cfg.jumpPower ~= 50 then
-        hum.UseJumpPower = true
-        hum.JumpPower = cfg.jumpPower
+    hum.WalkSpeed = cfg.walkSpeed
+    hum.UseJumpPower = true
+    hum.JumpPower = cfg.jumpPower
+end
+
+local function restoreCollisions()
+    local char = lp.Character
+    if not char then return end
+    for _, name in ipairs({ "UpperTorso", "LowerTorso", "Torso", "Head", "HumanoidRootPart" }) do
+        local p = char:FindFirstChild(name)
+        if p and p:IsA("BasePart") then p.CanCollide = name ~= "HumanoidRootPart" or p.CanCollide end
     end
 end
 
@@ -892,7 +912,7 @@ local Window = WindUI:CreateWindow({
         Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
     },
 })
-Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+Window:Tag({ Title = "V1.1", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
 
 local function Toggle(tab, title, desc, flag, cb)
     return tab:Toggle({
@@ -954,6 +974,7 @@ local function setInfo(text)
     end
 end
 Toggle(TMain, "Role Notify", "Tells you the Murderer and Sheriff when a round starts.", "roleNotify")
+Toggle(TMain, "Gun Notify", "Tells you when the gun is dropped or someone picks it up.", "gunNotify")
 Button(TMain, "Copy Discord", "Copies the Veltrix Discord invite.", "copy", function()
     if setclipboard then pcall(setclipboard, DISCORD_INVITE) notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
 end)
@@ -995,9 +1016,11 @@ end)
 local TTp = Window:Tab({ Title = "Teleport", Icon = "map-pin" })
 Button(TTp, "Grab Gun", "Teleports to the dropped gun and back.", "hand", function()
     if not findGunDrop() then notify("No gun on the floor") return end
-    if grabGun() then notify("Got the gun") end
+    local got, why = grabGun(true)
+    if got then notify("Got the gun") elseif why ~= "camped" then notify("Couldn't grab the gun") end
 end)
 Toggle(TTp, "Auto Grab Gun", "Grabs the gun as soon as the Sheriff drops it.", "autoGrabGun")
+Toggle(TTp, "Safe Grab", "Auto Grab waits while the Murderer is near the gun (uses Avoid Range).", "safeGrab")
 Button(TTp, "Lobby", "Teleport to the lobby.", "home", function()
     local _, hrp = getChar()
     local lobby = workspace:FindFirstChild("Lobby")
@@ -1049,7 +1072,7 @@ Toggle(TFarm, "Reset When Done", "Resets when your bag is full or no coins are l
 local TLocal = Window:Tab({ Title = "Local", Icon = "user" })
 Slider(TLocal, "WalkSpeed", nil, "walkSpeed", 16, 60, function() applyMovement() end)
 Slider(TLocal, "JumpPower", nil, "jumpPower", 50, 150, function() applyMovement() end)
-Toggle(TLocal, "Noclip", "Walk through walls.", "noclip")
+Toggle(TLocal, "Noclip", "Walk through walls.", "noclip", function(v) if not v then restoreCollisions() end end)
 Toggle(TLocal, "Infinite Jump", "Jump again in mid-air.", "infJump")
 
 -- Misc
@@ -1106,7 +1129,22 @@ pcall(function() Window:OnOpen(function() openBtn.Visible = false end) end)
 --==================================================================
 -- loops
 --==================================================================
-local lastMurderer
+local lastMurderer, lastSheriff
+local roundNotified = false
+
+-- round boundaries: fresh notify, nothing left over from the last round
+local function onRoundEdge()
+    roundNotified = false
+    lastMurderer, lastSheriff = nil, nil
+    lobbyCF, lobbySize = nil, nil
+    table.clear(floorCache)
+    stopTween()
+end
+for _, name in ipairs({ "RoundStart", "GameOver" }) do
+    local r = Gameplay:FindFirstChild(name)
+    if r and r:IsA("RemoteEvent") then connect(r.OnClientEvent, onRoundEdge) end
+end
+
 connect(UserInputService.InputBegan, function(input, gpe)
     if gpe then return end
     if input.KeyCode == Enum.KeyCode[cfg.shootKey] then
@@ -1145,22 +1183,41 @@ task.spawn(function()
         -- info cards
         local m, s = roles.murderer, roles.sheriff
         local drop = findGunDrop()
-        setInfo(("<font color='#eb4040'>Murderer</font>  %s\n<font color='#408cff'>Sheriff</font>  %s\n<font color='#ffd640'>Gun</font>  %s"):format(
-            m and m.DisplayName or "—", s and s.DisplayName or (drop and "dropped" or "—"), drop and "on the floor" or "not dropped"))
+        local gunText = "not dropped"
+        if drop then
+            local _, myHrp = getChar()
+            gunText = myHrp and ("on the floor · %dm%s"):format(math.floor((drop.Position - myHrp.Position).Magnitude), gunCamped(drop) and " · camped" or "") or "on the floor"
+        end
+        setInfo(("<font color='#eb4040'>Murderer</font>  %s\n<font color='#408cff'>Sheriff</font>  %s\n<font color='#ffd640'>Gun</font>  %s\n<font color='#c8c8c8'>You</font>  %s"):format(
+            m and m.DisplayName or "—", s and s.DisplayName or (drop and "dropped" or "—"), gunText, m and roleOf(lp) or "—"))
         local bagText = {}
         for id, n in pairs(bagCount) do table.insert(bagText, ("%s: %s%s"):format(id, tostring(n), fullBags[id] and " (full)" or "")) end
         setFarmInfo(#bagText > 0 and table.concat(bagText, "\n") or "No coins collected this round yet.")
 
-        -- role notify
-        if cfg.roleNotify and m and m ~= lastMurderer then
-            notify(("Murderer: %s | Sheriff: %s"):format(m.DisplayName, s and s.DisplayName or "?"))
+        -- role notify: once per round, and again if the Murderer changes mid-round
+        if cfg.roleNotify and m and (m ~= lastMurderer or not roundNotified) then
+            roundNotified = true
+            local you = m == lp and " | You're the Murderer" or (s == lp and " | You're the Sheriff" or "")
+            notify(("Murderer: %s | Sheriff: %s%s"):format(m.DisplayName, s and s.DisplayName or "?", you))
         end
         lastMurderer = m
 
-        -- auto grab gun
+        -- gun changes hands
+        if s ~= lastSheriff then
+            if cfg.gunNotify and lastSheriff and m then
+                if s then
+                    notify(s == lp and "You have the gun" or (s.DisplayName .. " has the gun now"))
+                elseif drop then
+                    notify("The gun was dropped")
+                end
+            end
+            lastSheriff = s
+        end
+
+        -- auto grab gun (waits while the Murderer is camping it, unless Safe Grab is off)
         if cfg.autoGrabGun and drop and not grabbing and not findTool(lp, "Knife") and not findTool(lp, "Gun") then
             local _, hrp = getChar()
-            if hrp and not inLobby(hrp.Position) then task.spawn(grabGun) end
+            if hrp and not inLobby(hrp.Position) and not (cfg.safeGrab and gunCamped(drop)) then task.spawn(grabGun) end
         end
 
         -- auto shoot
@@ -1185,16 +1242,19 @@ task.spawn(function()
         -- kill aura
         if cfg.killAura and findTool(lp, "Knife") then
             local _, hrp = getChar()
-            if hrp then
+            if hrp and not inLobby(hrp.Position) then
+                -- closest player inside the range, never anyone in the lobby
+                local best, bestD
                 for _, p in ipairs(Players:GetPlayers()) do
                     if p ~= lp then
                         local _, tHrp = getChar(p)
-                        if tHrp and (tHrp.Position - hrp.Position).Magnitude <= cfg.auraRange then
-                            task.spawn(stab, tHrp)
-                            break
+                        if tHrp and not inLobby(tHrp.Position) then
+                            local d = (tHrp.Position - hrp.Position).Magnitude
+                            if d <= cfg.auraRange and (not bestD or d < bestD) then best, bestD = tHrp, d end
                         end
                     end
                 end
+                if best then task.spawn(stab, best) end
             end
         end
 
@@ -1202,6 +1262,10 @@ task.spawn(function()
         local _, _, hum = getChar()
         if hum then
             if cfg.walkSpeed ~= 16 and hum.WalkSpeed ~= cfg.walkSpeed and hum.WalkSpeed > 0 then hum.WalkSpeed = cfg.walkSpeed end
+            if cfg.jumpPower ~= 50 and hum.JumpPower ~= cfg.jumpPower and hum.JumpPower > 0 then
+                hum.UseJumpPower = true
+                hum.JumpPower = cfg.jumpPower
+            end
         end
 
         task.wait(0.25)
@@ -1219,6 +1283,11 @@ env.VeltrixMM2Hub = {
         cfg.farm = false
         stopTween()
         pcall(restoreHitboxes)
+        pcall(function()
+            local _, _, hum = getChar()
+            if hum then hum.WalkSpeed = 16 hum.JumpPower = 50 end
+            restoreCollisions()
+        end)
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         table.clear(conns)
         clearVisuals()
