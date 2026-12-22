@@ -59,6 +59,7 @@ local cfg = {
     roleNotify = true,
     autoGrabGun = false,
     autoShoot = false,
+    shootOnEquip = true,
     shootKey = "Q",
     killAura = false,
     auraRange = 12,
@@ -944,6 +945,7 @@ Button(TCombat, "Shoot Murderer", "Fires at the Murderer with movement predictio
     if not ok then notify("Can't shoot: " .. tostring(why)) end
 end)
 Toggle(TCombat, "Auto Shoot", "Shoots the Murderer when you hold the gun and can see them.", "autoShoot")
+Toggle(TCombat, "Shoot On Equip", "Pull out the gun and it instantly fires at the Murderer.", "shootOnEquip")
 Dropdown(TCombat, "Shoot Key", "Press to shoot the Murderer.", "shootKey", { "Q", "E", "F" })
 TCombat:Section({ Title = "Murderer" })
 Button(TCombat, "Kill All", "Teleports behind every player and stabs.", "skull", killAll)
@@ -1091,6 +1093,22 @@ connect(UserInputService.InputBegan, function(input, gpe)
         if not ok and why ~= "you don't have the gun" then notify("Can't shoot: " .. tostring(why)) end
     end
 end)
+
+-- shoot the murderer the moment you pull the gun out
+local function watchGun(char)
+    connect(char.ChildAdded, function(child)
+        if cfg.shootOnEquip and child:IsA("Tool") and child.Name == "Gun" then
+            task.wait(0.06)
+            local ok = shootMurderer()
+            if not ok then
+                task.wait(0.15)
+                shootMurderer()
+            end
+        end
+    end)
+end
+if lp.Character then watchGun(lp.Character) end
+connect(lp.CharacterAdded, watchGun)
 
 connect(lp.CharacterAdded, function(char)
     char:WaitForChild("Humanoid", 5)
