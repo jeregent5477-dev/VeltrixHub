@@ -1,0 +1,606 @@
+-- ZVLQRXS Meme Soundboard
+-- By: ZVLQRXS
+-- INSERT toggles the menu. Number keys 1-9 fire the first nine sounds.
+-- Sounds play client-side through SoundService at normal volume (max 1.0).
+-- IDs below were load-checked in-client on 2026-12-21.
+
+local Players = game:GetService("Players")
+local SoundService = game:GetService("SoundService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+
+local G = getgenv()
+if G.ZVLQRXS_SOUNDBOARD and G.ZVLQRXS_SOUNDBOARD.destroy then
+	pcall(G.ZVLQRXS_SOUNDBOARD.destroy)
+end
+
+local lp = Players.LocalPlayer
+local CONFIG_FILE = "zvlqrxs_soundboard.json"
+
+local SOUNDS = {
+	{ name = "Vine Boom", id = 6308606116 },
+	{ name = "Bruh", id = 5044897021 },
+	{ name = "Oof", id = 5987688492 },
+	{ name = "Taco Bell", id = 5696182212 },
+	{ name = "Brainfart", id = 17593207303 },
+	{ name = "Cardi B Laugh", id = 1852344818 },
+	{ name = "My Swamp", id = 130767645 },
+	{ name = "Ben", id = 8819733010 },
+	{ name = "Unexpected Item", id = 5973773108 },
+	{ name = "Vine Boom 2", id = 5153845714 },
+	{ name = "Vine Boom 3", id = 9062874339 },
+	{ name = "Bruh 2", id = 6349641063 },
+	{ name = "Six Seven", id = 131231990268449 },
+	{ name = "Goofy Meme", id = 117159592662271 },
+}
+
+local state = {
+	volume = 0.6,
+	overlap = true,
+	custom = {},
+}
+
+local function loadConfig()
+	if not (isfile and readfile) then
+		return
+	end
+	local ok, data = pcall(function()
+		if isfile(CONFIG_FILE) then
+			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+		end
+	end)
+	if ok and type(data) == "table" then
+		if type(data.volume) == "number" then
+			state.volume = math.clamp(data.volume, 0, 1)
+		end
+		if type(data.overlap) == "boolean" then
+			state.overlap = data.overlap
+		end
+		if type(data.custom) == "table" then
+			for _, c in ipairs(data.custom) do
+				if type(c) == "table" and tonumber(c.id) then
+					table.insert(state.custom, { name = tostring(c.name or c.id), id = tonumber(c.id) })
+				end
+			end
+		end
+	end
+end
+
+local function saveConfig()
+	if not writefile then
+		return false
+	end
+	return pcall(writefile, CONFIG_FILE, HttpService:JSONEncode(state))
+end
+
+loadConfig()
+
+-------------------------------------------------------------------------------
+-- audio
+-------------------------------------------------------------------------------
+local soundFolder = Instance.new("Folder")
+soundFolder.Name = "ZVLQRXS_Soundboard"
+soundFolder.Parent = SoundService
+
+local playing = {}
+
+local function stopAll()
+	for s in pairs(playing) do
+		pcall(function()
+			s:Stop()
+			s:Destroy()
+		end)
+	end
+	table.clear(playing)
+end
+
+local function play(id)
+	if not state.overlap then
+		stopAll()
+	end
+	local s = Instance.new("Sound")
+	s.SoundId = "rbxassetid://" .. tostring(id)
+	s.Volume = math.clamp(state.volume, 0, 1)
+	s.Parent = soundFolder
+	playing[s] = true
+	s.Ended:Once(function()
+		playing[s] = nil
+		s:Destroy()
+	end)
+	s:Play()
+	task.delay(8, function()
+		if s.Parent and not s.IsLoaded then
+			playing[s] = nil
+			s:Destroy()
+			warn("[Soundboard] id did not load:", id)
+		end
+	end)
+end
+
+-------------------------------------------------------------------------------
+-- ui
+-------------------------------------------------------------------------------
+local BG = Color3.fromRGB(18, 18, 20)
+local PANEL = Color3.fromRGB(28, 28, 31)
+local LINE = Color3.fromRGB(52, 52, 58)
+local TEXT = Color3.fromRGB(225, 225, 228)
+local DIM = Color3.fromRGB(140, 140, 148)
+local ACCENT = Color3.fromRGB(214, 64, 64)
+local FONT = Enum.Font.Code
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ZVLQRXS_SB"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local okParent = pcall(function()
+	gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not okParent then
+	gui.Parent = lp:WaitForChild("PlayerGui")
+end
+
+local function stroke(parent)
+	local s = Instance.new("UIStroke")
+	s.Color = LINE
+	s.Thickness = 1
+	s.Parent = parent
+	return s
+end
+
+local function label(parent, text, size, color)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Font = FONT
+	l.TextSize = size or 13
+	l.TextColor3 = color or TEXT
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Text = text
+	l.Parent = parent
+	return l
+end
+
+local function button(parent, text)
+	local b = Instance.new("TextButton")
+	b.AutoButtonColor = false
+	b.BackgroundColor3 = PANEL
+	b.BorderSizePixel = 0
+	b.Font = FONT
+	b.TextSize = 13
+	b.TextColor3 = TEXT
+	b.Text = text
+	b.Parent = parent
+	stroke(b)
+	b.MouseEnter:Connect(function()
+		b.BackgroundColor3 = Color3.fromRGB(40, 40, 44)
+	end)
+	b.MouseLeave:Connect(function()
+		b.BackgroundColor3 = PANEL
+	end)
+	return b
+end
+
+local camera = workspace.CurrentCamera
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+local function panelSize()
+	local vp = camera and camera.ViewportSize or Vector2.new(800, 600)
+	local w = math.clamp(vp.X - 24, 240, 340)
+	local h = math.clamp(vp.Y - 90, 220, 380)
+	return w, h
+end
+
+local main = Instance.new("Frame")
+do
+	local w, h = panelSize()
+	main.Size = UDim2.fromOffset(w, h)
+	main.Position = UDim2.new(0, 12, 0.5, -h / 2)
+end
+main.BackgroundColor3 = BG
+main.BorderSizePixel = 0
+main.Active = true
+main.Parent = gui
+stroke(main)
+
+local top = Instance.new("Frame")
+top.Size = UDim2.new(1, 0, 0, 28)
+top.BackgroundColor3 = PANEL
+top.BorderSizePixel = 0
+top.Parent = main
+stroke(top)
+
+local title = label(top, "  zvlqrxs // soundboard", 13, TEXT)
+title.Size = UDim2.new(1, -60, 1, 0)
+
+local hint = label(top, isMobile and "" or "INS", 12, DIM)
+hint.Size = UDim2.new(0, 40, 1, 0)
+hint.Position = UDim2.new(1, -44, 0, 0)
+hint.TextXAlignment = Enum.TextXAlignment.Right
+
+-- drag
+do
+	local dragging, startPos, startInput
+	top.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			startInput = input.Position
+			startPos = main.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - startInput
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+end
+
+-- tabs
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -16, 0, 24)
+tabBar.Position = UDim2.fromOffset(8, 36)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = main
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 6)
+tabLayout.Parent = tabBar
+
+local pages = {}
+local tabButtons = {}
+
+local function makePage()
+	local p = Instance.new("ScrollingFrame")
+	p.Size = UDim2.new(1, -16, 1, -76)
+	p.Position = UDim2.fromOffset(8, 68)
+	p.BackgroundTransparency = 1
+	p.BorderSizePixel = 0
+	p.ScrollBarThickness = 3
+	p.ScrollBarImageColor3 = LINE
+	p.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	p.CanvasSize = UDim2.new()
+	p.Visible = false
+	p.Parent = main
+	return p
+end
+
+local function selectTab(name)
+	for n, p in pairs(pages) do
+		p.Visible = (n == name)
+		tabButtons[n].TextColor3 = (n == name) and ACCENT or DIM
+	end
+end
+
+for _, n in ipairs({ "SOUNDS", "CUSTOM", "CONFIG" }) do
+	local b = button(tabBar, n)
+	b.Size = UDim2.new(1 / 3, -4, 0, 24)
+	b.TextColor3 = DIM
+	tabButtons[n] = b
+	pages[n] = makePage()
+	b.MouseButton1Click:Connect(function()
+		selectTab(n)
+	end)
+end
+
+-- SOUNDS page
+do
+	local p = pages.SOUNDS
+	local grid = Instance.new("UIGridLayout")
+	grid.CellSize = UDim2.new(0.5, -6, 0, isMobile and 36 or 30)
+	grid.CellPadding = UDim2.fromOffset(8, 6)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.Parent = p
+	for i, s in ipairs(SOUNDS) do
+		local text = (i <= 9 and ("[" .. i .. "] ") or "    ") .. s.name
+		local b = button(p, text)
+		b.LayoutOrder = i
+		b.TextXAlignment = Enum.TextXAlignment.Left
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 6)
+		pad.Parent = b
+		b.MouseButton1Click:Connect(function()
+			play(s.id)
+		end)
+	end
+	local stop = button(p, "STOP ALL")
+	stop.LayoutOrder = 999
+	stop.TextColor3 = ACCENT
+	stop.MouseButton1Click:Connect(stopAll)
+end
+
+-- CUSTOM page
+local customList
+do
+	local p = pages.CUSTOM
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 6)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = p
+
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 30)
+	row.BackgroundTransparency = 1
+	row.LayoutOrder = 0
+	row.Parent = p
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -150, 1, 0)
+	box.BackgroundColor3 = PANEL
+	box.BorderSizePixel = 0
+	box.Font = FONT
+	box.TextSize = 13
+	box.TextColor3 = TEXT
+	box.PlaceholderText = "audio id"
+	box.PlaceholderColor3 = DIM
+	box.Text = ""
+	box.ClearTextOnFocus = false
+	box.Parent = row
+	stroke(box)
+
+	local playB = button(row, "PLAY")
+	playB.Size = UDim2.fromOffset(66, 30)
+	playB.Position = UDim2.new(1, -144, 0, 0)
+
+	local addB = button(row, "ADD")
+	addB.Size = UDim2.fromOffset(70, 30)
+	addB.Position = UDim2.new(1, -72, 0, 0)
+
+	customList = Instance.new("Frame")
+	customList.Size = UDim2.new(1, -4, 0, 0)
+	customList.AutomaticSize = Enum.AutomaticSize.Y
+	customList.BackgroundTransparency = 1
+	customList.LayoutOrder = 1
+	customList.Parent = p
+	local cl = Instance.new("UIListLayout")
+	cl.Padding = UDim.new(0, 6)
+	cl.Parent = customList
+
+	local function rebuild()
+		for _, c in ipairs(customList:GetChildren()) do
+			if c:IsA("GuiObject") then
+				c:Destroy()
+			end
+		end
+		for i, c in ipairs(state.custom) do
+			local r = Instance.new("Frame")
+			r.Size = UDim2.new(1, 0, 0, 28)
+			r.BackgroundTransparency = 1
+			r.Parent = customList
+			local pb = button(r, c.name)
+			pb.Size = UDim2.new(1, -40, 1, 0)
+			pb.TextXAlignment = Enum.TextXAlignment.Left
+			local pad = Instance.new("UIPadding")
+			pad.PaddingLeft = UDim.new(0, 6)
+			pad.Parent = pb
+			pb.MouseButton1Click:Connect(function()
+				play(c.id)
+			end)
+			local del = button(r, "x")
+			del.Size = UDim2.fromOffset(32, 28)
+			del.Position = UDim2.new(1, -32, 0, 0)
+			del.TextColor3 = ACCENT
+			del.MouseButton1Click:Connect(function()
+				table.remove(state.custom, i)
+				saveConfig()
+				rebuild()
+			end)
+		end
+	end
+
+	playB.MouseButton1Click:Connect(function()
+		local id = tonumber((box.Text:gsub("%D", "")))
+		if id then
+			play(id)
+		end
+	end)
+	addB.MouseButton1Click:Connect(function()
+		local id = tonumber((box.Text:gsub("%D", "")))
+		if id then
+			table.insert(state.custom, { name = tostring(id), id = id })
+			saveConfig()
+			rebuild()
+			box.Text = ""
+		end
+	end)
+	rebuild()
+end
+
+-- CONFIG page
+do
+	local p = pages.CONFIG
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 8)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = p
+
+	local volLabel = label(p, "", 13, TEXT)
+	volLabel.Size = UDim2.new(1, -4, 0, 18)
+	volLabel.LayoutOrder = 1
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, -8, 0, 10)
+	track.BackgroundColor3 = PANEL
+	track.BorderSizePixel = 0
+	track.LayoutOrder = 2
+	track.Active = true
+	track.Parent = p
+	stroke(track)
+	local fill = Instance.new("Frame")
+	fill.BackgroundColor3 = ACCENT
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+
+	local function refreshVol()
+		fill.Size = UDim2.new(state.volume, 0, 1, 0)
+		volLabel.Text = string.format("volume  %d%%", math.floor(state.volume * 100 + 0.5))
+		for s in pairs(playing) do
+			s.Volume = state.volume
+		end
+	end
+
+	local sliding = false
+	local function setFromX(x)
+		local rel = (x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X)
+		state.volume = math.clamp(math.floor(rel * 20 + 0.5) / 20, 0, 1)
+		refreshVol()
+	end
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			sliding = true
+			setFromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			setFromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if sliding and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			sliding = false
+			saveConfig()
+		end
+	end)
+	refreshVol()
+
+	local ov = button(p, "")
+	ov.Size = UDim2.new(1, -8, 0, 28)
+	ov.LayoutOrder = 3
+	local function refreshOv()
+		ov.Text = "overlap sounds: " .. (state.overlap and "ON" or "OFF")
+	end
+	ov.MouseButton1Click:Connect(function()
+		state.overlap = not state.overlap
+		refreshOv()
+		saveConfig()
+	end)
+	refreshOv()
+
+	local saveB = button(p, "SAVE CONFIG")
+	saveB.Size = UDim2.new(1, -8, 0, 28)
+	saveB.LayoutOrder = 4
+	saveB.MouseButton1Click:Connect(function()
+		local ok = saveConfig()
+		saveB.Text = ok and "SAVED" or "SAVE FAILED (no writefile)"
+		task.delay(1.2, function()
+			saveB.Text = "SAVE CONFIG"
+		end)
+	end)
+
+	local loadB = button(p, "LOAD CONFIG")
+	loadB.Size = UDim2.new(1, -8, 0, 28)
+	loadB.LayoutOrder = 5
+	loadB.MouseButton1Click:Connect(function()
+		state.custom = {}
+		loadConfig()
+		refreshVol()
+		refreshOv()
+	end)
+
+	local unload = button(p, "UNLOAD")
+	unload.Size = UDim2.new(1, -8, 0, 28)
+	unload.LayoutOrder = 6
+	unload.TextColor3 = ACCENT
+	unload.MouseButton1Click:Connect(function()
+		G.ZVLQRXS_SOUNDBOARD.destroy()
+	end)
+end
+
+selectTab("SOUNDS")
+
+-------------------------------------------------------------------------------
+-- floating toggle button (tap to open/close, drag to move) - needed on mobile
+-------------------------------------------------------------------------------
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.fromOffset(44, 44)
+toggleBtn.Position = UDim2.new(1, -56, 0, 70)
+toggleBtn.BackgroundColor3 = BG
+toggleBtn.BorderSizePixel = 0
+toggleBtn.AutoButtonColor = false
+toggleBtn.Font = FONT
+toggleBtn.TextSize = 14
+toggleBtn.TextColor3 = ACCENT
+toggleBtn.Text = "SB"
+toggleBtn.Parent = gui
+stroke(toggleBtn)
+
+local conns = {}
+do
+	local pressing, moved, startPos, startInput = false, false, nil, nil
+	toggleBtn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			pressing, moved = true, false
+			startInput = input.Position
+			startPos = toggleBtn.Position
+		end
+	end)
+	conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
+		if pressing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - startInput
+			if d.Magnitude > 8 then
+				moved = true
+			end
+			if moved then
+				toggleBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			end
+		end
+	end)
+	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
+		if pressing and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			pressing = false
+			if not moved then
+				main.Visible = not main.Visible
+			end
+		end
+	end)
+end
+
+if camera then
+	conns[#conns + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+		local w, h = panelSize()
+		main.Size = UDim2.fromOffset(w, h)
+	end)
+end
+
+-------------------------------------------------------------------------------
+-- keys
+-------------------------------------------------------------------------------
+local numberKeys = {
+	[Enum.KeyCode.One] = 1, [Enum.KeyCode.Two] = 2, [Enum.KeyCode.Three] = 3,
+	[Enum.KeyCode.Four] = 4, [Enum.KeyCode.Five] = 5, [Enum.KeyCode.Six] = 6,
+	[Enum.KeyCode.Seven] = 7, [Enum.KeyCode.Eight] = 8, [Enum.KeyCode.Nine] = 9,
+}
+
+local keyConn = UserInputService.InputBegan:Connect(function(input, gpe)
+	if input.KeyCode == Enum.KeyCode.Insert then
+		main.Visible = not main.Visible
+		return
+	end
+	if gpe or not main.Visible then
+		return
+	end
+	local n = numberKeys[input.KeyCode]
+	if n and SOUNDS[n] then
+		play(SOUNDS[n].id)
+	end
+end)
+
+G.ZVLQRXS_SOUNDBOARD = {
+	destroy = function()
+		keyConn:Disconnect()
+		for _, c in ipairs(conns) do
+			c:Disconnect()
+		end
+		stopAll()
+		soundFolder:Destroy()
+		gui:Destroy()
+		G.ZVLQRXS_SOUNDBOARD = nil
+	end,
+	play = play,
+}
+
+print("[Soundboard] loaded - INSERT to toggle, 1-9 to fire")
