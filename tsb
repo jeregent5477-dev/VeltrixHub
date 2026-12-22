@@ -41,7 +41,7 @@ local cfg = {
 	comboHits = 4,
 	comboPause = 0.85, -- pause after a full combo, like a real player
 	dash = true,
-	dashMin = 12,
+	dashMin = 9,
 	dashMax = 35,
 	skills = true,
 	ult = true, -- awaken (G) as soon as the bar is full and a fight is on
@@ -56,6 +56,8 @@ local cfg = {
 	playersOnly = true,
 	skipFriends = true,
 	toggleKey = "K",
+	retreat = true,
+	retreatHp = 0.3, -- back off under this share of health (unless ult is ready)
 }
 
 local function loadConfig()
@@ -264,6 +266,39 @@ local function keyFromString(s)
 	return map[s]
 end
 
+-- the game's hotbar puts a "Cooldown" frame on a slot while that move recharges
+local function skillReady(slot)
+	local ok, ready = pcall(function()
+		local bar = lp.PlayerGui.Hotbar.Backpack.Hotbar
+		local base = bar:FindFirstChild(tostring(slot))
+		base = base and base:FindFirstChild("Base")
+		if not base then
+			return false
+		end
+		local tn = base:FindFirstChild("ToolName")
+		if tn and tn.Text == "" then
+			return false
+		end
+		return base:FindFirstChild("Cooldown") == nil
+	end)
+	return ok and ready
+end
+
+local skillCursor = 0
+local function nextReadySkill()
+	local keys = string.split(cfg.skillKeys, ",")
+	for i = 1, #keys do
+		local idx = (skillCursor + i - 1) % #keys + 1
+		local slot = string.gsub(keys[idx], "%s", "")
+		local code = keyFromString(slot)
+		if code and skillReady(slot) then
+			skillCursor = idx
+			return code
+		end
+	end
+	return nil
+end
+
 -------------------------------------------------------------------------------
 -- enemy swing detection (for auto block)
 -------------------------------------------------------------------------------
@@ -320,6 +355,7 @@ local state = {
 	lastSkill = 0,
 	lastBlock = 0,
 	lastUlt = 0,
+	retreating = false,
 	status = "idle",
 }
 
@@ -398,22 +434,28 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 		aimCamera(targetPos, myRoot)
 	end
 
-	-- block / juke
+	local hpFrac = hum.Health / math.max(hum.MaxHealth, 1)
+	local meter = tonumber(lp:GetAttribute("Ultimate")) or 0
+	local ultReady = cfg.ult and meter >= 100 and ch:GetAttribute("Ulted") ~= true
+
+	-- holding a block / mid-juke
 	if now < state.blockingUntil then
 		keyUp(Enum.KeyCode.W)
 		return
 	elseif held[Enum.KeyCode.F] then
 		keyUp(Enum.KeyCode.F)
 	end
+
+	-- defence first: block or juke a swing that is coming at you
 	if (cfg.block or cfg.juke) and now - state.lastBlock >= cfg.blockCooldown
 		and now - state.lastClick > 0.2 and threatNear(myRoot) then
 		state.lastBlock = now
 		keyUp(Enum.KeyCode.W)
+		keyUp(Enum.KeyCode.S)
 		state.hits = 0
 		local canJuke = cfg.juke and now - state.lastDash > 2.2
 		local doJuke = canJuke and (not cfg.block or math.random() < cfg.jukeChance)
 		if doJuke then
-			-- side dash: hold A or D and tap Q, then come back in
 			state.lastDash = now
 			local side = (math.random() < 0.5) and Enum.KeyCode.A or Enum.KeyCode.D
 			keyDown(side)
@@ -433,50 +475,82 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 		end
 	end
 
+	-- ultimate: the game keeps your meter in the player's "Ultimate" attribute (0-100)
+	if ultReady and now - state.lastUlt > 3 and (dist <= 18 or hpFrac <= cfg.ultLowHp) then
+		state.lastUlt = now
+		keyUp(Enum.KeyCode.W)
+		keyUp(Enum.KeyCode.S)
+		tapKey(Enum.KeyCode.G)
+		state.status = "awakening"
+		state.pauseUntil = now + 1.2 -- let the awakening animation play out
+		state.retreating = false
+		return
+	end
+
+	-- survival: low and no ult to turn it, back off and only fight if they follow
+	if cfg.retreat then
+		if hpFrac <= cfg.retreatHp then
+			state.retreating = true
+		elseif hpFrac >= cfg.retreatHp + 0.15 then
+			state.retreating = false
+		end
+	else
+		state.retreating = false
+	end
+	if state.retreating and not ultReady then
+		keyUp(Enum.KeyCode.W)
+		if dist < 25 then
+			-- camera faces them, so S walks straight away; dash back when they close in
+			keyDown(Enum.KeyCode.S)
+			if dist < 12 and now - state.lastDash > 2.2 then
+				state.lastDash = now
+				tapKey(Enum.KeyCode.Q)
+			end
+			state.status = "low hp - backing off (" .. math.floor(hpFrac * 100) .. "%)"
+			-- if they are right on you anyway, fight back with moves instead of eating hits
+			if dist > cfg.attackRange then
+				return
+			end
+		else
+			keyUp(Enum.KeyCode.S)
+			state.status = "low hp - waiting it out (" .. math.floor(hpFrac * 100) .. "%)"
+			return
+		end
+	else
+		keyUp(Enum.KeyCode.S)
+	end
+
 	-- movement
-	if cfg.chase and dist > cfg.attackRange - 1 then
+	if not state.retreating and cfg.chase and dist > cfg.attackRange - 1 then
 		keyDown(Enum.KeyCode.W)
 		if cfg.dash and dist >= cfg.dashMin and dist <= cfg.dashMax and now - state.lastDash > 2.2 then
 			state.lastDash = now
 			tapKey(Enum.KeyCode.Q)
 		end
-	else
+	elseif not state.retreating then
 		keyUp(Enum.KeyCode.W)
 	end
 
-	state.status = (dist <= cfg.attackRange and "fighting " or "chasing ") .. target.Name
-		.. " (" .. math.floor(dist) .. " studs)"
-
-	-- ultimate: the game keeps your meter in the player's "Ultimate" attribute (0-100)
-	if cfg.ult and now - state.lastUlt > 3 then
-		local meter = tonumber(lp:GetAttribute("Ultimate")) or 0
-		local inFight = dist <= 18
-		local hurting = hum.Health / math.max(hum.MaxHealth, 1) <= cfg.ultLowHp
-		if meter >= 100 and ch:GetAttribute("Ulted") ~= true and (inFight or hurting) then
-			state.lastUlt = now
-			keyUp(Enum.KeyCode.W)
-			tapKey(Enum.KeyCode.G)
-			state.status = "awakening"
-			state.pauseUntil = now + 1.2 -- let the awakening animation play out
-			return
-		end
+	if not state.retreating then
+		state.status = (dist <= cfg.attackRange and "fighting " or "chasing ") .. target.Name
+			.. " (" .. math.floor(dist) .. " studs)"
 	end
 
-	-- attack
+	-- attack: M1 string, moves dropped in to extend it, moves into a block
 	if dist <= cfg.attackRange and now >= state.pauseUntil then
-		if cfg.skills and state.hits >= cfg.comboHits and now - state.lastSkill > 1.2 then
-			local keys = string.split(cfg.skillKeys, ",")
-			if #keys > 0 then
-				state.skillIdx = state.skillIdx % #keys + 1
-				local code = keyFromString(string.gsub(keys[state.skillIdx], "%s", ""))
-				if code then
-					tapKey(code)
-				end
+		local enemyBlocking = target:GetAttribute("Blocking") == true
+		local wantMove = cfg.skills and now - state.lastSkill > 0.9
+			and (state.hits >= cfg.comboHits - 1 or enemyBlocking)
+		if wantMove then
+			local code = nextReadySkill()
+			if code then
+				tapKey(code)
+				state.lastSkill = now
+				state.hits = 0
+				state.pauseUntil = now + 0.55
+				state.status = "move on " .. target.Name
+				return
 			end
-			state.lastSkill = now
-			state.hits = 0
-			state.pauseUntil = now + cfg.comboPause
-			return
 		end
 		if cfg.m1 and now - state.lastClick >= cfg.m1Delay then
 			state.lastClick = now
@@ -488,7 +562,8 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 			end
 			clickAt(x, y)
 			state.hits += 1
-			if state.hits >= cfg.comboHits and not cfg.skills then
+			if state.hits >= cfg.comboHits then
+				-- 4th hit knocks them back: reset, short pause, the chase dash follows up
 				state.hits = 0
 				state.pauseUntil = now + cfg.comboPause
 			end
@@ -625,7 +700,7 @@ Slider(TCombo, "Combo Hits", "Punches per combo before pausing.", "comboHits", 1
 Slider(TCombo, "Combo Pause", "Pause after a combo, like a real player.", "comboPause", 0, 2, 0.05)
 Slider(TCombo, "Attack Range", "Studs to start punching.", "attackRange", 3, 9, 0.5)
 Toggle(TCombo, "Auto Dash", "Taps Q to close the gap.", "dash")
-Toggle(TCombo, "Use Skills", "Ends each combo with your next move (1-4, in turn).", "skills")
+Toggle(TCombo, "Use Moves", "Presses your moves (1-4) for you: after 3 punches, and into a block. Skips any on cooldown.", "skills")
 Toggle(TCombo, "Auto Ultimate", "Awakens (G) the moment your bar hits 100 in a fight, or when you're low.", "ult")
 Slider(TCombo, "Ult When Health Under", "Also awaken early to save yourself below this share of health.", "ultLowHp", 0, 1, 0.05)
 
@@ -634,6 +709,8 @@ local TBlock = Window:Tab({ Title = "Block", Icon = "shield" })
 Toggle(TBlock, "Auto Block", "Holds F when someone close swings at you.", "block")
 Slider(TBlock, "Block Range", "Studs.", "blockRange", 4, 20, 1)
 Slider(TBlock, "Block Time", "Seconds to hold F.", "blockTime", 0.2, 1.5, 0.05)
+Toggle(TBlock, "Back Off When Low", "Under the health line it backs away and dash-escapes instead of trading hits.", "retreat")
+Slider(TBlock, "Back Off Under", "Share of health.", "retreatHp", 0.1, 0.6, 0.05)
 Slider(TBlock, "Block Cooldown", "Seconds before it can block again.", "blockCooldown", 0.3, 3, 0.05)
 Toggle(TBlock, "Auto Juke", "Side-dashes (A/D + Q) out of the way when someone swings, then comes back in.", "juke")
 Slider(TBlock, "Juke Chance", "With Auto Block on too: how often it jukes instead of blocking.", "jukeChance", 0, 1, 0.05)
