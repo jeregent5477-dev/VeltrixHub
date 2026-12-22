@@ -512,10 +512,10 @@ local function stopTween()
     if currentTween then pcall(function() currentTween:Cancel() end) currentTween = nil end
 end
 
-local function tweenTo(hrp, coin, pos)
+local function tweenTo(hrp, coin, pos, speedMul)
     pos = pos or coin.Position
     local dist = (hrp.Position - pos).Magnitude
-    local t = math.max(dist / math.max(cfg.speed, 1), 0.05)
+    local t = math.max(dist / math.max(cfg.speed * (speedMul or 1), 1), 0.05)
     stopTween()
     local tw = TweenService:Create(hrp, TweenInfo.new(t, Enum.EasingStyle.Linear), { CFrame = CFrame.new(pos) })
     currentTween = tw
@@ -582,14 +582,15 @@ task.spawn(function()
                         task.wait(0.12 + math.random() * 0.1)
                     elseif under then
                         -- stay under the whole map, even for coins upstairs; pop up only to touch
+                        -- everything is tweened: down, across under the map, up to the coin, back down
                         local y = underY(map, coin)
                         if math.abs(hrp.Position.Y - y) > 1 then
-                            hrp.CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z)
+                            tweenTo(hrp, coin, Vector3.new(hrp.Position.X, y, hrp.Position.Z), 3)
                         end
-                        local r = tweenTo(hrp, coin, Vector3.new(coin.Position.X, y, coin.Position.Z))
+                        local r = coinUsable(coin) and tweenTo(hrp, coin, Vector3.new(coin.Position.X, y, coin.Position.Z))
                         if r ~= "unsafe" and coinUsable(coin) and coinSafe(coin, murdererPos()) and hrp.Parent then
-                            hrp.CFrame = CFrame.new(coin.Position)
-                            if firetouchinterest then
+                            tweenTo(hrp, coin, coin.Position, 3)
+                            if coinUsable(coin) and firetouchinterest then
                                 pcall(firetouchinterest, hrp, coin, 0)
                                 task.wait()
                                 pcall(firetouchinterest, hrp, coin, 1)
@@ -597,8 +598,10 @@ task.spawn(function()
                             local waited = 0
                             while coinUsable(coin) and waited < 0.15 do task.wait(0.03) waited += 0.03 end
                         end
-                        if hrp.Parent then
-                            hrp.CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z)
+                        if hrp.Parent and math.abs(hrp.Position.Y - y) > 1 then
+                            local back = TweenService:Create(hrp, TweenInfo.new(math.max(math.abs(hrp.Position.Y - y) / (cfg.speed * 3), 0.05), Enum.EasingStyle.Linear), { CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z) })
+                            back:Play()
+                            back.Completed:Wait()
                         end
                     else
                         tweenTo(hrp, coin)
@@ -619,7 +622,11 @@ task.spawn(function()
                     farming = cfg.farmMode == "Under"
                     if farming then
                         local y = (mapFloorY(map) or hrp.Position.Y) - (cfg.underLevel == "Deep" and 40 or 8)
-                        if hrp.Position.Y > y + 1 then hrp.CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z) end
+                        if hrp.Position.Y > y + 1 then
+                            local down = TweenService:Create(hrp, TweenInfo.new(math.max((hrp.Position.Y - y) / (cfg.speed * 3), 0.05), Enum.EasingStyle.Linear), { CFrame = CFrame.new(hrp.Position.X, y, hrp.Position.Z) })
+                            down:Play()
+                            down.Completed:Wait()
+                        end
                     end
                     task.wait(0.25)
                 else
