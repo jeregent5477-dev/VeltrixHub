@@ -517,43 +517,64 @@ end)
 --==================================================================
 local flinging = false
 local function flingPlayer(target, label)
-    if flinging then return end
+    if flinging then notify("Already flinging") return end
     if not target or target == lp then notify("No " .. label .. " found") return end
     local char, hrp, hum = getChar()
-    local _, tHrp = getChar(target)
+    local tChar, tHrp = getChar(target)
+    local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
     if not hrp or not tHrp or inLobby(tHrp.Position) then notify("No " .. label .. " to fling") return end
     flinging = true
     local back = hrp.CFrame
-    local props = {}
-    for _, p in ipairs(char:GetDescendants()) do
-        if p:IsA("BasePart") then
-            props[p] = p.CustomPhysicalProperties
-            p.CustomPhysicalProperties = PhysicalProperties.new(100, 0.3, 0.5)
-        end
-    end
-    local spin = Instance.new("BodyAngularVelocity")
-    spin.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-    spin.P = math.huge
-    spin.AngularVelocity = Vector3.new(0, 9e4, 0)
-    spin.Parent = hrp
+    local startPos = tHrp.Position
+    local flung = false
     local t0 = os.clock()
-    while alive and os.clock() - t0 < 2.5 and hrp.Parent and tHrp.Parent do
+    local bob = 0.1
+
+    local function check()
+        if not tHrp.Parent or (tHum and tHum.Health <= 0) then return true end
+        if tHrp.AssemblyLinearVelocity.Magnitude > 140 then return true end
+        if (tHrp.Position - startPos).Magnitude > 60 then return true end
+        return false
+    end
+
+    -- walk-fling: our root part gets a huge velocity for the physics step only, then it's put back,
+    -- so the push lands on them while we barely move
+    while alive and hrp.Parent and tHrp.Parent and os.clock() - t0 < 3 do
         local v = tHrp.AssemblyLinearVelocity
-        if v.Magnitude > 120 then break end
-        hrp.CFrame = CFrame.new(tHrp.Position + v * 0.12) * hrp.CFrame.Rotation
+        hrp.CFrame = CFrame.new(tHrp.Position + Vector3.new(v.X, 0, v.Z) * 0.08) * hrp.CFrame.Rotation
+        RunService.Heartbeat:Wait()
+        if not hrp.Parent then break end
+        local mine = hrp.AssemblyLinearVelocity
+        hrp.AssemblyLinearVelocity = mine * 10000 + Vector3.new(0, 10000, 0)
+        RunService.RenderStepped:Wait()
+        if not hrp.Parent then break end
+        hrp.AssemblyLinearVelocity = mine
+        RunService.Stepped:Wait()
+        if not hrp.Parent then break end
+        hrp.AssemblyLinearVelocity = mine + Vector3.new(0, bob, 0)
+        bob = -bob
+        if check() then flung = true break end
+    end
+
+    -- put us back where we were
+    for _ = 1, 6 do
+        if not hrp.Parent then break end
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CFrame = back
         RunService.Heartbeat:Wait()
     end
-    spin:Destroy()
-    for p, cp in pairs(props) do if p.Parent then p.CustomPhysicalProperties = cp end end
-    if hrp.Parent then
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.CFrame = back
+
+    -- they can fly off a moment after we leave
+    if not flung then
+        local t1 = os.clock()
+        while os.clock() - t1 < 0.6 do
+            if check() then flung = true break end
+            RunService.Heartbeat:Wait()
+        end
     end
-    task.delay(0.2, function()
-        if hrp.Parent then hrp.AssemblyAngularVelocity = Vector3.zero hrp.AssemblyLinearVelocity = Vector3.zero end
-    end)
     flinging = false
+    notify(flung and ("Flung " .. target.DisplayName .. "!") or ("Fling failed on " .. target.DisplayName))
 end
 
 --==================================================================
@@ -743,7 +764,7 @@ end)
 connect(RunService.Stepped, function()
     local char = lp.Character
     if not char then return end
-    if (cfg.farm and farming) or cfg.noclip or killingAll then
+    if (cfg.farm and farming) or cfg.noclip or killingAll or flinging then
         for _, p in ipairs(char:GetDescendants()) do
             if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
         end
