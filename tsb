@@ -43,7 +43,10 @@ local cfg = {
 	dash = true,
 	dashMin = 12,
 	dashMax = 35,
-	skills = false,
+	skills = true,
+	ult = true, -- awaken (G) as soon as the bar is full and a fight is on
+	ultLowHp = 0.45, -- or when you drop under this share of health, to turn the fight
+	blockCooldown = 0.9, -- min gap between blocks so it never sits on F forever
 	skillKeys = "1,2,3,4",
 	block = true,
 	blockRange = 10,
@@ -154,22 +157,56 @@ local function candidates()
 end
 
 local currentTarget = nil
+local lastPick = 0
+
+local function serverNow()
+	return workspace:GetServerTimeNow()
+end
+
+-- the game stamps these attributes (server time) on a character when it attacks
+local ATTACK_ATTRS = { "LastM1Fire", "LastSkill", "LastDashSwing", "SpecialPressed" }
+
+local function attackedAgo(model)
+	local best = math.huge
+	local t = serverNow()
+	for _, name in ipairs(ATTACK_ATTRS) do
+		local v = model:GetAttribute(name)
+		if type(v) == "number" and v == v and v > 0 then
+			local ago = t - v
+			if ago >= -0.5 and ago < best then
+				best = ago
+			end
+		end
+	end
+	return best
+end
 
 local function pickTarget(myRoot)
-	if currentTarget then
+	local now = os.clock()
+	if currentTarget and now - lastPick < 0.4 then
 		local hum, root = validTarget(currentTarget)
 		if hum and (root.Position - myRoot.Position).Magnitude <= cfg.maxRange then
 			return currentTarget, hum, root
 		end
-		currentTarget = nil
 	end
-	local best, bestD, bh, br = nil, cfg.maxRange, nil, nil
+	lastPick = now
+	-- score = distance, minus a bonus for anyone who just attacked close to you
+	local best, bestScore, bh, br = nil, math.huge, nil, nil
 	for _, m in ipairs(candidates()) do
 		local hum, root = validTarget(m)
 		if hum then
 			local d = (root.Position - myRoot.Position).Magnitude
-			if d < bestD then
-				best, bestD, bh, br = m, d, hum, root
+			if d <= cfg.maxRange then
+				local score = d
+				if d < 15 and attackedAgo(m) < 1.5 then
+					score -= 30
+				end
+				if m == currentTarget then
+					score -= 4 -- stick a little so it doesn't flip every frame
+				end
+				if score < bestScore then
+					best, bestScore, bh, br = m, score, hum, root
+				end
 			end
 		end
 	end
@@ -244,7 +281,8 @@ local function hookAnimator(model)
 		local pr = t.Priority
 		if (pr == Enum.AnimationPriority.Action or pr == Enum.AnimationPriority.Action2
 			or pr == Enum.AnimationPriority.Action3 or pr == Enum.AnimationPriority.Action4)
-			and not t.Looped then
+			and not t.Looped and t.Length > 0.1 and t.Length < 1.2
+			and model:GetAttribute("Blocking") ~= true then
 			lastSwing[model] = os.clock()
 		end
 	end))
@@ -280,17 +318,26 @@ local state = {
 	lastDash = 0,
 	skillIdx = 0,
 	lastSkill = 0,
+	lastBlock = 0,
+	lastUlt = 0,
+	status = "idle",
 }
 
 local function threatNear(myRoot)
+	local clockNow = os.clock()
 	for _, m in ipairs(candidates()) do
 		local _, root = validTarget(m)
-		local t = lastSwing[m]
-		if root and t and os.clock() - t < 0.18 then
+		if root then
 			local offset = myRoot.Position - root.Position
 			if offset.Magnitude <= cfg.blockRange then
 				local facing = root.CFrame.LookVector:Dot(offset.Unit)
-				if facing > 0.35 then
+				local swung = attackedAgo(m) < 0.25
+				-- animation fallback, only for short one-shot attack anims
+				local t = lastSwing[m]
+				if not swung and t and clockNow - t < 0.15 then
+					swung = true
+				end
+				if swung and facing > 0.35 then
 					return true
 				end
 			end
@@ -340,6 +387,7 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 	local target, thum, troot = pickTarget(myRoot)
 	if not target then
 		keyUp(Enum.KeyCode.W)
+		state.status = "no target in range"
 		return
 	end
 	local now = os.clock()
@@ -357,7 +405,9 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 	elseif held[Enum.KeyCode.F] then
 		keyUp(Enum.KeyCode.F)
 	end
-	if (cfg.block or cfg.juke) and now >= state.blockingUntil and threatNear(myRoot) then
+	if (cfg.block or cfg.juke) and now - state.lastBlock >= cfg.blockCooldown
+		and now - state.lastClick > 0.2 and threatNear(myRoot) then
+		state.lastBlock = now
 		keyUp(Enum.KeyCode.W)
 		state.hits = 0
 		local canJuke = cfg.juke and now - state.lastDash > 2.2
@@ -373,10 +423,12 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 			end)
 			state.blockingUntil = now + 0.35
 			state.pauseUntil = now + 0.35
+			state.status = "juke"
 			return
 		elseif cfg.block then
 			keyDown(Enum.KeyCode.F)
 			state.blockingUntil = now + cfg.blockTime
+			state.status = "block"
 			return
 		end
 	end
@@ -390,6 +442,24 @@ track(RunService:BindToRenderStep("VeltrixTSB", Enum.RenderPriority.Camera.Value
 		end
 	else
 		keyUp(Enum.KeyCode.W)
+	end
+
+	state.status = (dist <= cfg.attackRange and "fighting " or "chasing ") .. target.Name
+		.. " (" .. math.floor(dist) .. " studs)"
+
+	-- ultimate: the game keeps your meter in the player's "Ultimate" attribute (0-100)
+	if cfg.ult and now - state.lastUlt > 3 then
+		local meter = tonumber(lp:GetAttribute("Ultimate")) or 0
+		local inFight = dist <= 18
+		local hurting = hum.Health / math.max(hum.MaxHealth, 1) <= cfg.ultLowHp
+		if meter >= 100 and ch:GetAttribute("Ulted") ~= true and (inFight or hurting) then
+			state.lastUlt = now
+			keyUp(Enum.KeyCode.W)
+			tapKey(Enum.KeyCode.G)
+			state.status = "awakening"
+			state.pauseUntil = now + 1.2 -- let the awakening animation play out
+			return
+		end
 	end
 
 	-- attack
@@ -435,6 +505,7 @@ end) or {
 -------------------------------------------------------------------------------
 -- menu: WindUI, same look as the Veltrix MM2 hub
 -------------------------------------------------------------------------------
+G.VELTRIX_TSB_ALIVE = true
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
 local function notify(text)
@@ -525,6 +596,20 @@ farmToggle = Toggle(TFarm, "Auto Farm Kills", "Finds the closest player, walks t
 		stopFarm()
 	end
 end)
+local statusPara
+pcall(function()
+	statusPara = TFarm:Paragraph({ Title = "Status", Desc = "idle" })
+end)
+task.spawn(function()
+	while G.VELTRIX_TSB_ALIVE do
+		if statusPara then
+			pcall(function()
+				statusPara:SetDesc(cfg.farm and state.status or "farm off (press K)")
+			end)
+		end
+		task.wait(0.5)
+	end
+end)
 Toggle(TFarm, "Camera Lock", "Turns your camera to the target so you walk and punch at them.", "camLock")
 Slider(TFarm, "Camera Smooth", "How fast the camera turns. Low = smoother, more legit.", "camSmooth", 0.05, 1, 0.01)
 Toggle(TFarm, "Chase", "Holds W to walk to the target.", "chase")
@@ -540,13 +625,16 @@ Slider(TCombo, "Combo Hits", "Punches per combo before pausing.", "comboHits", 1
 Slider(TCombo, "Combo Pause", "Pause after a combo, like a real player.", "comboPause", 0, 2, 0.05)
 Slider(TCombo, "Attack Range", "Studs to start punching.", "attackRange", 3, 9, 0.5)
 Toggle(TCombo, "Auto Dash", "Taps Q to close the gap.", "dash")
-Toggle(TCombo, "Use Skills", "Ends each combo with your next skill key.", "skills")
+Toggle(TCombo, "Use Skills", "Ends each combo with your next move (1-4, in turn).", "skills")
+Toggle(TCombo, "Auto Ultimate", "Awakens (G) the moment your bar hits 100 in a fight, or when you're low.", "ult")
+Slider(TCombo, "Ult When Health Under", "Also awaken early to save yourself below this share of health.", "ultLowHp", 0, 1, 0.05)
 
 -- Block
 local TBlock = Window:Tab({ Title = "Block", Icon = "shield" })
 Toggle(TBlock, "Auto Block", "Holds F when someone close swings at you.", "block")
 Slider(TBlock, "Block Range", "Studs.", "blockRange", 4, 20, 1)
 Slider(TBlock, "Block Time", "Seconds to hold F.", "blockTime", 0.2, 1.5, 0.05)
+Slider(TBlock, "Block Cooldown", "Seconds before it can block again.", "blockCooldown", 0.3, 3, 0.05)
 Toggle(TBlock, "Auto Juke", "Side-dashes (A/D + Q) out of the way when someone swings, then comes back in.", "juke")
 Slider(TBlock, "Juke Chance", "With Auto Block on too: how often it jukes instead of blocking.", "jukeChance", 0, 1, 0.05)
 
@@ -651,6 +739,7 @@ end))
 G.VELTRIX_TSB = {
 	destroy = function()
 		cfg.farm = false
+		G.VELTRIX_TSB_ALIVE = false
 		releaseAll()
 		pcall(function()
 			RunService:UnbindFromRenderStep("VeltrixTSB")
