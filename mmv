@@ -6,7 +6,7 @@
     loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mmv"))()
 
     CHANGELOG
-    - Pro Autoplayer: takes over only when the Murderer is close, jukes, strafes, breaks line of sight,
+    - Pro Autoplayer plays the whole round (or only takes over when the Murderer is close), jukes, strafes, breaks line of sight,
       bomb jumps, wallhops, flicks the camera, then hands control back. Shoots as Sheriff,
       hunts and stabs as Murderer, walks to the dropped gun when it's safe
     - Reach Stab with Stab Reach 5-100, Aura Range up to 100
@@ -100,6 +100,7 @@ local cfg = {
     infJump = false,
     hideName = false,
     autoplay = false,
+    apWholeRound = true,
     apRange = 25,
     apBomb = true,
     apFlick = true,
@@ -166,11 +167,29 @@ local function findGunDrop()
 end
 
 local roles = { murderer = nil, sheriff = nil }
+-- MMV keeps every player's round role in its own client module (CurrentRoundClient.PlayerData)
+local RoundClient
+task.spawn(function()
+    pcall(function() RoundClient = require(ReplicatedStorage:WaitForChild("Modules", 10):WaitForChild("CurrentRoundClient", 10)) end)
+end)
 local function updateRoles()
     roles.murderer, roles.sheriff = nil, nil
     for _, p in ipairs(Players:GetPlayers()) do
         if findTool(p, "Knife") then roles.murderer = p end
         if findTool(p, "Gun") then roles.sheriff = p end
+    end
+    local data = RoundClient and RoundClient.PlayerData
+    if type(data) == "table" then
+        for k, v in pairs(data) do
+            if type(v) == "table" and not v.Dead and not v.Killed then
+                local p = typeof(k) == "Instance" and k or Players:FindFirstChild(tostring(k))
+                    or (v.Name and Players:FindFirstChild(tostring(v.Name)))
+                if p then
+                    if v.Role == "Murderer" and not roles.murderer then roles.murderer = p end
+                    if (v.Role == "Sheriff" or v.Role == "Hero") and not roles.sheriff then roles.sheriff = p end
+                end
+            end
+        end
     end
 end
 
@@ -929,6 +948,37 @@ for i = 0, 23 do
     APDIRS[#APDIRS + 1] = Vector3.new(math.cos(a), 0, math.sin(a))
 end
 
+local apCoinUsable -- set to the coin farm's coinUsable once that's defined below
+
+-- the closest coin that isn't next to another player (a pro doesn't walk into a crowd that might hold the Murderer)
+local function apPickCoin(hrp, mHrp)
+    local _, cc = getMap()
+    if not cc or not apCoinUsable then return nil end
+    local others = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local _, oHrp = getChar(p)
+            if oHrp then others[#others + 1] = oHrp.Position end
+        end
+    end
+    local best, bestD
+    for _, coin in ipairs(cc:GetChildren()) do
+        if apCoinUsable(coin) then
+            local ok = not (mHrp and (coin.Position - mHrp.Position).Magnitude < 30)
+            if ok then
+                for _, op in ipairs(others) do
+                    if (coin.Position - op).Magnitude < 9 then ok = false break end
+                end
+            end
+            if ok then
+                local d = (coin.Position - hrp.Position).Magnitude
+                if not bestD or d < bestD then best, bestD = coin, d end
+            end
+        end
+    end
+    return best
+end
+
 local function apTake(mode, msg)
     if ap.mode ~= mode then ap.path, ap.pathAt = nil, 0 end
     ap.mode = mode
@@ -964,6 +1014,47 @@ end
 local function apBlocked(fromPos, toPos, ignore)
     apParams.FilterDescendantsInstances = ignore
     return workspace:Raycast(fromPos, toPos - fromPos, apParams) ~= nil
+end
+
+-- hop like a player: a step or low wall at knee height, or a gap with floor on the other side
+local function apAutoHop(char, hrp, hum)
+    local move = hum.MoveDirection * FLAT
+    local speed = (hrp.AssemblyLinearVelocity * FLAT).Magnitude
+    -- stuck: told to move but barely moving. Jump first; still stuck after that, go another way
+    if move.Magnitude > 0.5 and speed < 2 then
+        ap.stuckSince = ap.stuckSince or os.clock()
+        local stuck = os.clock() - ap.stuckSince
+        if stuck > 0.45 and hum.FloorMaterial ~= Enum.Material.Air then hum.Jump = true end
+        if stuck > 1.2 then
+            ap.stuckSince = nil
+            ap.path, ap.pathAt = nil, 0
+            local side = Vector3.new(-move.Z, 0, move.X) * (math.random() < 0.5 and 1 or -1)
+            ap.dir, ap.lastDir = side, side
+            ap.thinkAt = os.clock() + 0.6
+            hum:Move(side, false)
+        end
+    else
+        ap.stuckSince = nil
+    end
+    if hum.FloorMaterial == Enum.Material.Air then return end
+    if move.Magnitude < 0.5 then return end
+    move = move.Unit
+    apParams.FilterDescendantsInstances = { char, workspace.CurrentCamera }
+    local feetY = hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2
+    local knee = Vector3.new(hrp.Position.X, feetY + 1.2, hrp.Position.Z)
+    local head = Vector3.new(hrp.Position.X, feetY + 5.2, hrp.Position.Z)
+    local lowHit = workspace:Raycast(knee, move * 3, apParams)
+    if lowHit and lowHit.Instance.CanCollide and math.abs(lowHit.Normal.Y) < 0.5 then
+        if not workspace:Raycast(head, move * 3.5, apParams) then hum.Jump = true return end
+    end
+    -- gap: no floor just ahead, but floor a few studs further at about the same height
+    local ahead = hrp.Position + move * 2.5
+    if not workspace:Raycast(ahead, Vector3.new(0, -(hum.HipHeight + hrp.Size.Y / 2 + 4), 0), apParams) then
+        for _, d in ipairs({ 5, 7, 9 }) do
+            local land = workspace:Raycast(hrp.Position + move * d + Vector3.new(0, 2, 0), Vector3.new(0, -9, 0), apParams)
+            if land and land.Position.Y > feetY - 3 then hum.Jump = true return end
+        end
+    end
 end
 
 -- turn the camera like a player flicking their mouse (eased over a few frames, body left alone)
@@ -1061,6 +1152,9 @@ local function apGunSafe(hrp, drop, mHrp)
 end
 
 local function apWalkPath(char, hrp, hum, goal, replanEvery)
+    if not ap.goal or (ap.goal - goal).Magnitude > 4 then
+        ap.goal, ap.path, ap.pathAt = goal, nil, 0
+    end
     -- plan in the background; walk straight at the goal until the first plan is ready
     if os.clock() > ap.pathAt and not ap.planning then
         ap.pathAt = os.clock() + (replanEvery or 1.2)
@@ -1103,7 +1197,7 @@ local function apShoot(m, mChar, mHrp)
         return
     end
     if not ap.losSince then
-        ap.losSince, ap.losNeed = os.clock(), whRand(0.55, 1.05)
+        ap.losSince, ap.losNeed = os.clock(), whRand(5, 5.8) -- hold it ~5s, so nobody thinks you're cheating
         return
     end
     if os.clock() - ap.losSince < ap.losNeed or os.clock() - ap.shotAt < 2 or ap.busy then return end
@@ -1160,6 +1254,7 @@ connect(RunService.Heartbeat, function()
         return
     end
     local m = roles.murderer
+    if ap.active then apAutoHop(char, hrp, hum) end
 
     -- you're the Murderer
     if m == lp then
@@ -1189,7 +1284,7 @@ connect(RunService.Heartbeat, function()
     if mHrp and (dist <= cfg.apRange or throwingNow) then
         ap.releaseAt = nil
         if ap.mode ~= "escape" then ap.path = nil end
-        apTake("escape", "Veltrix is autoplaying: juking the Murderer. Get clear and you're back in control")
+        apTake("escape", cfg.apWholeRound and "Veltrix is playing the round for you" or "Veltrix is autoplaying: juking the Murderer. Get clear and you're back in control")
         apEscape(char, hrp, hum, m, mChar, mHrp, dist, throwingNow)
         return
     end
@@ -1198,10 +1293,15 @@ connect(RunService.Heartbeat, function()
         -- keep running until you're a little way clear, then hand it back
         if dist > cfg.apRange + 10 then
             ap.releaseAt = ap.releaseAt or (os.clock() + 0.7)
-            if os.clock() > ap.releaseAt then apRelease("You're clear, controls are yours again") return end
+            if os.clock() > ap.releaseAt then
+                if not cfg.apWholeRound then apRelease("You're clear, controls are yours again") return end
+                ap.mode, ap.releaseAt = "roam", nil
+            end
         end
-        if mHrp then apEscape(char, hrp, hum, m, mChar, mHrp, dist, false) end
-        return
+        if ap.mode == "escape" then
+            if mHrp then apEscape(char, hrp, hum, m, mChar, mHrp, dist, false) end
+            return
+        end
     end
 
     -- the gun is on the floor and it's safe to walk to it
@@ -1211,7 +1311,69 @@ connect(RunService.Heartbeat, function()
         apWalkPath(char, hrp, hum, drop.Position)
         return
     end
-    if ap.mode == "gun" then apRelease(findTool(lp, "Gun") and "Got the gun, controls are yours" or "Gun's gone, controls are yours") end
+    if ap.mode == "gun" and not cfg.apWholeRound then
+        apRelease(findTool(lp, "Gun") and "Got the gun, controls are yours" or "Gun's gone, controls are yours")
+        return
+    end
+    if not cfg.apWholeRound then return end
+
+    -- the rest of the round: you never touch the controls
+    -- sheriff: keep the Murderer in sight at a safe distance, strafing (shooting while moving)
+    if findTool(lp, "Gun") and mHrp then
+        apTake("stalk", "Veltrix is playing the round for you")
+        local head = char:FindFirstChild("Head")
+        local seen = head and hasLineOfSight(head.Position, mHrp)
+        if dist > 40 or not seen then
+            apWalkPath(char, hrp, hum, mHrp.Position, 0.7)
+        else
+            if os.clock() >= ap.thinkAt then
+                ap.thinkAt = os.clock() + whRand(0.25, 0.5)
+                local away = ((hrp.Position - mHrp.Position) * FLAT).Unit
+                local side = Vector3.new(-away.Z, 0, away.X) * ap.zig
+                if math.random() < 0.35 then ap.zig = -ap.zig end
+                local dir = dist < 28 and (away * 0.8 + side * 0.6) or side
+                if apFree(char, hrp.Position, dir.Unit, 6) < 3 then dir = -side end
+                ap.dir = dir.Unit
+            end
+            hum:Move(ap.dir, false)
+        end
+        return
+    end
+
+    -- innocent: farm coins on foot, away from crowds and the Murderer
+    apTake("roam", "Veltrix is playing the round for you")
+    if not ap.coin or not apCoinUsable or not apCoinUsable(ap.coin) or os.clock() > (ap.coinAt or 0) then
+        ap.coin = apPickCoin(hrp, mHrp)
+        ap.coinAt = os.clock() + 1.5
+    end
+    if ap.coin then
+        apWalkPath(char, hrp, hum, ap.coin.Position, 1)
+    else
+        -- nothing to pick up: drift to the most open spot, furthest from everyone
+        if os.clock() >= ap.thinkAt then
+            ap.thinkAt = os.clock() + whRand(0.5, 0.9)
+            local best, bestScore
+            for _, d in ipairs(APDIRS) do
+                local free = apFree(char, hrp.Position, d, 12)
+                local score = free
+                if free < 3 or not apFloor(char, hrp.Position + d * math.min(free, 5)) then score -= 100 end
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= lp then
+                        local _, oHrp = getChar(p)
+                        if oHrp then
+                            local od = (oHrp.Position - hrp.Position).Magnitude
+                            if od < 40 then score -= (40 - od) * 0.15 * math.max(0, d:Dot(((oHrp.Position - hrp.Position) * FLAT).Unit)) * 4 end
+                        end
+                    end
+                end
+                if not bestScore or score > bestScore then best, bestScore = d, score end
+            end
+            ap.dir = best
+        end
+        if ap.dir then hum:Move(ap.dir, false) end
+    end
+    -- the odd hop while running, like any tryhard
+    if hum.MoveDirection.Magnitude > 0.5 and hum.FloorMaterial ~= Enum.Material.Air and math.random() < 0.004 then hum.Jump = true end
 end)
 
 -- reach stab: click with the knife out and it stabs whoever is under your crosshair inside your reach
@@ -1237,6 +1399,8 @@ local function coinUsable(coin)
     if id and fullBags[id] then return false end
     return true
 end
+
+apCoinUsable = coinUsable
 
 local function nearestCoin(cc, pos)
     local best, bestDist
@@ -1646,8 +1810,9 @@ Slider(TLocal, "Juke Range", "How close the Murderer gets before you juke.", "ju
 
 -- Autoplay
 local TAuto = Window:Tab({ Title = "Autoplay", Icon = "bot" })
-TAuto:Paragraph({ Title = "Pro Autoplayer", Desc = "Takes your controls only when the Murderer is close or lining up a throw, plays it like a pro, then hands control back when you're clear. You get a notification both ways." })
+TAuto:Paragraph({ Title = "Pro Autoplayer", Desc = "Plays the whole round for you like a pro: walks to coins away from crowds, jukes the Murderer, grabs the gun, stalks and shoots as Sheriff, hunts as Murderer. Turn Play Whole Round off and it only takes over when the Murderer is close." })
 Toggle(TAuto, "Autoplayer", "Juke, strafe, break line of sight, bomb jump and wallhop away from the Murderer.", "autoplay")
+Toggle(TAuto, "Play Whole Round", "On: it plays the entire round for you, coins, dodging, gun, shooting, hunting. Off: it only takes over when the Murderer is close.", "apWholeRound")
 Slider(TAuto, "Take Over Range", "How close the Murderer gets before it takes over. It lets go about 10 studs further out.", "apRange", 10, 60)
 TAuto:Section({ Title = "Moves" })
 Toggle(TAuto, "Bomb Jumps", "Clutch bomb jump when the Murderer is right on you.", "apBomb")
@@ -1655,7 +1820,7 @@ Toggle(TAuto, "Camera Flicks", "Flicks your camera into the juke like a player w
 Toggle(TAuto, "Wallhops", "Wallhops out when you're boxed in.", "apWallhop")
 TAuto:Section({ Title = "Roles" })
 Toggle(TAuto, "Grab Dropped Gun", "Walks to the gun when it drops and the Murderer isn't near it. No teleport.", "apGun")
-Toggle(TAuto, "Shoot As Sheriff", "Waits until the Murderer has the knife out in view, reacts like a player, then aims and shoots. Never an instant shot.", "apShoot")
+Toggle(TAuto, "Shoot As Sheriff", "Waits until the Murderer has the knife out in view, keeps them in sight about 5 seconds, then aims and shoots. Never an instant shot.", "apShoot")
 Toggle(TAuto, "Hunt As Murderer", "Chases the closest player, stabs inside Stab Reach, throws when they're in the open.", "apHunt")
 
 -- Misc
