@@ -1,0 +1,630 @@
+--[[
+    Veltrix Hub | Elevators (auto build)
+    By: ZVLQRXS
+    Discord: https://discord.gg/DvFE6cVV5N
+
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/elevators"))()
+
+    Everything goes through the game's own customize remotes (the same calls its menu makes),
+    so the build is real: everyone who rides your elevator sees and hears it.
+
+    CHANGELOG V1.0
+    - Auto Build: all-glass elevator in one click (walls, doors, frame, shaft, ceiling, floor)
+    - 4 glass themes: Crystal, Midnight, Gold, Neon, each with glowing neon trim
+    - Lights, buttons, floor screen and font all match the theme
+    - Every sound set: music, door, ding, motor, buttons, floor pass, door lock, fan
+    - Music tab: all 17 of the game's songs, or paste any Roblox audio ID
+    - Door style, frame style, button style and screen font pickers
+    - Light Show: lights, buttons and screen text cycle colors live
+    - Biggest elevator: expands to the game's max size (23 x 20 x 20)
+    - Faster ride: lift speed up to the server's cap of 17 (default is 10)
+    - Reset button puts the game's default elevator back
+]]
+
+local DISCORD_INVITE = "https://discord.gg/DvFE6cVV5N"
+local CONFIG_FILE = "VeltrixHub/Elevators.json"
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- one copy at a time: re-running the loadstring replaces the old one
+if env.VeltrixElevators and env.VeltrixElevators.Destroy then
+    pcall(env.VeltrixElevators.Destroy)
+end
+
+local alive = true
+
+--==================================================================
+-- game modules and remotes
+--==================================================================
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+local Common
+pcall(function() Common = require(ReplicatedStorage:WaitForChild("Common", 10)) end)
+
+local WindUIRef
+local function notify(text)
+    if WindUIRef then
+        local ok = pcall(function() WindUIRef:Notify({ Title = "Veltrix", Content = text, Duration = 4, Icon = "bell" }) end)
+        if ok then return end
+    end
+    print("[Veltrix] " .. text)
+end
+
+--==================================================================
+-- config
+--==================================================================
+local canFile = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+
+local cfg = {
+    theme = "Crystal",
+    glassFloor = true,
+    glassShaft = true,
+    doSounds = true,
+    doorType = 0, -- 0 = leave the door style alone
+    expand = true,
+    liftSpeed = 17, -- the server caps this at 17 (default 10)
+    lightShow = false,
+    showSpeed = 3,
+}
+
+local function saveConfig()
+    if not canFile then return end
+    pcall(function()
+        if typeof(makefolder) == "function" and typeof(isfolder) == "function" and not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+    end)
+end
+
+if canFile then
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local saved = HttpService:JSONDecode(readfile(CONFIG_FILE))
+            for k, v in pairs(saved) do
+                if cfg[k] ~= nil and type(v) == type(cfg[k]) then cfg[k] = v end
+            end
+        end
+    end)
+end
+
+--==================================================================
+-- the game's own option lists (read live, with the values seen in the game as fallback)
+--==================================================================
+local GLASS = 8 -- "Glass": Material Glass, Transparency 0.5, Reflectance 0.6
+local NEON = 13 -- "Neon"
+local WINDOWS_WALL = 3 -- the wall style that has a real glass pane
+
+local function textureId(name, fallback)
+    if Common and Common.AllTextures then
+        local ok, list = pcall(Common.AllTextures)
+        if ok and type(list) == "table" then
+            for id, t in pairs(list) do
+                if type(t) == "table" and t.Name == name then return id end
+            end
+        end
+    end
+    return fallback
+end
+GLASS = textureId("Glass", GLASS)
+NEON = textureId("Neon", NEON)
+
+local function wallParts(wallType)
+    local parts
+    pcall(function()
+        local defaults = Common.TextureDefaults[wallType]
+        parts = {}
+        for name in pairs(defaults) do table.insert(parts, name) end
+    end)
+    if not parts or #parts == 0 then
+        parts = { "Glass", "Wall Background", "Upper Panels", "Lower Panels", "Curb", "Window Frame" }
+    end
+    table.sort(parts)
+    return parts
+end
+
+local function soundList(category)
+    local out = {}
+    pcall(function()
+        for _, id in ipairs(Common[category:lower() .. "Sounds"]) do
+            local s = Common.AllSounds[id]
+            if s and s.Name ~= "None" then table.insert(out, { s.Name, id }) end
+        end
+    end)
+    return out
+end
+
+local MUSIC = soundList("MUSIC")
+if #MUSIC == 0 then
+    MUSIC = {
+        { "Tropical", 102 }, { "Melancholy Valley", 103 }, { "Jolly Day", 104 }, { "Relax", 105 },
+        { "Elevate", 106 }, { "Elevator", 107 }, { "Intermission 2", 108 }, { "Music Shop", 109 },
+        { "Peace", 110 }, { "Reggae Feel", 111 }, { "Summer", 112 }, { "Halloween", 113 },
+        { "Stadium Rave", 115 }, { "Elevator 2", 116 }, { "Elevator 3", 117 }, { "Intermission", 118 },
+        { "Calmness", 119 },
+    }
+end
+
+--==================================================================
+-- themes (every one is glass; colours tint the glass)
+--==================================================================
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+
+local THEMES = {
+    Crystal = {
+        colours = {
+            Doors = rgb(200, 235, 255), Frame = rgb(230, 245, 255), Shaft = rgb(140, 185, 220),
+            Ceiling = rgb(235, 248, 255), Floor = rgb(185, 222, 250), Light = rgb(225, 242, 255),
+            ButtonLight = rgb(90, 220, 255), Font = rgb(110, 225, 255), Screen_BG = rgb(6, 16, 32),
+        },
+        walls = rgb(205, 235, 255), pane = rgb(165, 220, 255), trim = rgb(80, 220, 255),
+        trimTexture = NEON, -- glowing neon trim around the glass
+        sounds = { MUSIC = 105, PING = 2, DOOROPEN = 5002, MOTOR = 307, BUTTON = 406, FLOORPASS = 501, DOORLOCK = 8001 },
+        buttons = 2, font = 2,
+        cycle = { rgb(90, 220, 255), rgb(160, 140, 255), rgb(120, 255, 220), rgb(225, 242, 255) },
+    },
+    Midnight = {
+        colours = {
+            Doors = rgb(45, 55, 110), Frame = rgb(70, 60, 140), Shaft = rgb(20, 20, 45),
+            Ceiling = rgb(40, 35, 90), Floor = rgb(30, 30, 70), Light = rgb(150, 110, 255),
+            ButtonLight = rgb(190, 120, 255), Font = rgb(200, 140, 255), Screen_BG = rgb(8, 4, 20),
+        },
+        walls = rgb(55, 50, 120), pane = rgb(90, 70, 190), trim = rgb(170, 90, 255),
+        trimTexture = NEON, -- glowing neon trim around the glass
+        sounds = { MUSIC = 119, PING = 9, DOOROPEN = 5003, MOTOR = 303, BUTTON = 402, FLOORPASS = 503, DOORLOCK = 8002 },
+        buttons = 4, font = 3,
+        cycle = { rgb(150, 110, 255), rgb(90, 140, 255), rgb(220, 100, 255), rgb(120, 90, 230) },
+    },
+    Gold = {
+        colours = {
+            Doors = rgb(255, 215, 130), Frame = rgb(255, 200, 90), Shaft = rgb(120, 90, 40),
+            Ceiling = rgb(255, 235, 180), Floor = rgb(240, 200, 120), Light = rgb(255, 225, 160),
+            ButtonLight = rgb(255, 200, 70), Font = rgb(255, 190, 60), Screen_BG = rgb(25, 16, 4),
+        },
+        walls = rgb(255, 225, 160), pane = rgb(255, 210, 120), trim = rgb(255, 180, 40),
+        trimTexture = NEON, -- glowing neon trim around the glass
+        sounds = { MUSIC = 106, PING = 1, DOOROPEN = 5002, MOTOR = 307, BUTTON = 401, FLOORPASS = 502, DOORLOCK = 8003 },
+        buttons = 5, font = 1,
+        cycle = { rgb(255, 225, 160), rgb(255, 190, 60), rgb(255, 240, 210), rgb(255, 170, 90) },
+    },
+    Neon = {
+        colours = {
+            Doors = rgb(255, 120, 220), Frame = rgb(0, 255, 240), Shaft = rgb(30, 10, 40),
+            Ceiling = rgb(255, 90, 200), Floor = rgb(60, 20, 90), Light = rgb(255, 110, 230),
+            ButtonLight = rgb(0, 255, 240), Font = rgb(0, 255, 200), Screen_BG = rgb(10, 0, 18),
+        },
+        walls = rgb(255, 150, 230), pane = rgb(120, 255, 245), trim = rgb(0, 255, 240),
+        trimTexture = NEON, -- glass walls with glowing neon trim
+        sounds = { MUSIC = 115, PING = 11, DOOROPEN = 5002, MOTOR = 304, BUTTON = 405, FLOORPASS = 505, DOORLOCK = 8004 },
+        buttons = 3, font = 2,
+        cycle = { rgb(255, 110, 230), rgb(0, 255, 240), rgb(140, 90, 255), rgb(255, 230, 80) },
+    },
+}
+local THEME_NAMES = { "Crystal", "Midnight", "Gold", "Neon" }
+if not THEMES[cfg.theme] then cfg.theme = "Crystal" end
+
+local TRIM_PARTS = { Curb = true, ["Window Frame"] = true, ["Upper Panels"] = false }
+
+--==================================================================
+-- sending (spaced out, one at a time, like clicking through the menu)
+--==================================================================
+local busy = false
+local status = "Ready"
+local statusPara
+local function setStatus(text)
+    status = text
+    if statusPara then pcall(function() statusPara:SetDesc(text) end) end
+end
+
+local function call(remoteName, ...)
+    if not alive or not Remotes then return false end
+    local remote = Remotes:FindFirstChild(remoteName)
+    if not remote then return false end
+    local args = table.pack(...)
+    local ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, args.n)) end)
+    task.wait(0.3)
+    return ok and res and true or false
+end
+
+local function ownsElevator()
+    local ok, visible = pcall(function() return lp.PlayerGui.OptionsGui.Frame.Options.Visible end)
+    return ok and visible
+end
+
+-- claim the first free elevator the same way clicking its loading screen does
+local function claimOne()
+    if ownsElevator() then return true end
+    local lifts = workspace:FindFirstChild("Elevators")
+    if not lifts then return false end
+    setStatus("Claiming an elevator...")
+    for _, lift in ipairs(lifts:GetChildren()) do
+        local frames = lift:FindFirstChild("DoorFrames")
+        if frames then
+            for _, f in ipairs(frames:GetChildren()) do
+                local floor = tonumber(string.sub(f.Name, 7))
+                local screen = f:FindFirstChild("LoadingScreen")
+                if floor and screen and screen.CanCollide then
+                    local ok, res = pcall(function() return Remotes.ClaimFunction:InvokeServer(lift, floor) end)
+                    if ok and res then
+                        task.wait(1)
+                        return true
+                    end
+                    task.wait(0.3)
+                end
+            end
+        end
+    end
+    return ownsElevator()
+end
+
+--==================================================================
+-- size and speed (the same remotes as the game's Resize and Movement pages)
+--==================================================================
+local function setSize(size)
+    if not Remotes or not Common then return false end
+    -- the resize page works in its own grid units (pixels per stud); the offset is sent in them
+    local unit = 12
+    pcall(function()
+        local frame = lp.PlayerGui.ElevatorSettings.Main.Body.Resize.Frame
+        local t = frame.AbsoluteSize.X / Common.MaxSize().X * 0.5
+        unit = math.max(2, math.floor(t - t % 2))
+    end)
+    -- the page sends depth, height, width
+    local ok = pcall(function()
+        Remotes.SendSize:FireServer(Vector3.new(size.Z, size.Y, size.X), Vector2.new(0, 1) / unit, Vector2.new(0, 0))
+    end)
+    task.wait(0.6)
+    return ok
+end
+
+local function maxSize()
+    local ok, m = pcall(Common.MaxSize)
+    return ok and m or Vector3.new(23, 20, 20)
+end
+
+local function setSpeed(v)
+    local ok, res = pcall(function() return Remotes.ChangeStat:InvokeServer({}, "LiftSpeed", v) end)
+    task.wait(0.3)
+    return ok and res or nil
+end
+
+--==================================================================
+-- build
+--==================================================================
+local function applyTheme(t, withSounds)
+    local okCount, total = 0, 0
+    local function tally(ok) total += 1; if ok then okCount += 1 end end
+
+    if cfg.expand then
+        setStatus("Expanding to max size...")
+        tally(setSize(maxSize()))
+    end
+    if cfg.liftSpeed and cfg.liftSpeed ~= 10 then
+        setStatus("Speeding up the ride...")
+        tally(setSpeed(cfg.liftSpeed) ~= nil)
+    end
+
+    setStatus("Glass walls...")
+    tally(call("ChangeWalls", WINDOWS_WALL))
+    task.wait(0.4)
+
+    for _, part in ipairs(wallParts(WINDOWS_WALL)) do
+        if not alive then return end
+        local tex = TRIM_PARTS[part] and t.trimTexture or GLASS
+        if part ~= "Glass" then tally(call("ChangeTexture", "Wall" .. part, tex)) end
+        local col = part == "Glass" and t.pane or (TRIM_PARTS[part] and t.trim or t.walls)
+        tally(call("ChangeColour", col, part, true))
+    end
+
+    setStatus("Glass doors, frame, ceiling...")
+    tally(call("ChangeTexture", "DoorTexture", GLASS))
+    tally(call("ChangeTexture", "FrameTexture", t.trimTexture))
+    tally(call("ChangeTexture", "CeilingTexture", GLASS))
+    if cfg.glassFloor then tally(call("ChangeTexture", "FloorTexture", GLASS)) end
+    if cfg.glassShaft then tally(call("ChangeTexture", "ShaftTexture", GLASS)) end
+
+    setStatus("Colours, lights, screen...")
+    for slot, col in pairs(t.colours) do
+        if not alive then return end
+        tally(call("ChangeColour", col, slot))
+    end
+
+    setStatus("Buttons and screen font...")
+    tally(call("ChangeButtons", t.buttons))
+    tally(call("ChangeFont", t.font))
+    if cfg.doorType and cfg.doorType > 0 then tally(call("ChangeDoors", cfg.doorType)) end
+
+    if withSounds then
+        setStatus("Sounds and music...")
+        for category, id in pairs(t.sounds) do
+            if not alive then return end
+            tally(call("ChangeSound", id, category))
+        end
+    end
+    return okCount, total
+end
+
+local function autoBuild()
+    if busy then return end
+    busy = true
+    if not claimOne() then
+        busy = false
+        setStatus("Claim an elevator first")
+        notify("Couldn't claim an elevator - click a free elevator's screen, then run Auto Build")
+        return
+    end
+    local t = THEMES[cfg.theme]
+    local okCount, total = applyTheme(t, cfg.doSounds)
+    busy = false
+    if okCount then
+        setStatus(("Done: %s glass, %d/%d changes went through"):format(cfg.theme, okCount, total))
+        notify(("%s glass elevator done (%d/%d)"):format(cfg.theme, okCount, total))
+    end
+end
+
+local function resetDefault()
+    if busy or not Common then return end
+    busy = true
+    setStatus("Resetting to the default elevator...")
+    local d = Common.DefaultElevator
+    pcall(function()
+        call("ChangeWalls", d.WallType)
+        for slot, id in pairs(d.Textures) do
+            if type(id) == "number" then call("ChangeTexture", slot, id) end
+        end
+        local cols = Common.DefaultColours()
+        for slot, col in pairs(cols) do call("ChangeColour", col, slot) end
+        call("ChangeButtons", d.ButtonType)
+        call("ChangeFont", d.Font)
+        call("ChangeDoors", d.DoorType)
+        call("ChangeFrame", d.FrameType)
+        for category, id in pairs(d.Sounds) do call("ChangeSound", id, category) end
+        setSize(Common.DefaultSize())
+        setSpeed(d.LiftSpeed or 10)
+    end)
+    busy = false
+    setStatus("Back to the default elevator")
+    notify("Elevator reset to the game's default")
+end
+
+-- light show: lights, buttons and screen text cycle through the theme's colours
+task.spawn(function()
+    local i = 0
+    while alive do
+        if cfg.lightShow and not busy and ownsElevator() then
+            local t = THEMES[cfg.theme]
+            i = i % #t.cycle + 1
+            local c = t.cycle[i]
+            call("ChangeColour", c, "Light")
+            call("ChangeColour", c, "ButtonLight")
+            call("ChangeColour", c, "Font")
+            task.wait(math.max(cfg.showSpeed, 1.5))
+        else
+            task.wait(0.5)
+        end
+    end
+end)
+
+--==================================================================
+-- UI (WindUI)
+--==================================================================
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+WindUIRef = WindUI
+
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix Hub",
+    Author = "Elevators | by ZVLQRXS",
+    Icon = "building-2",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(560, 420),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 170,
+    ToggleKey = Enum.KeyCode.RightShift,
+    User = { Enabled = false },
+    OpenButton = {
+        Title = "Veltrix",
+        Enabled = true,
+        Draggable = true,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+    },
+})
+Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+
+local function Toggle(tab, title, desc, flag, cb)
+    return tab:Toggle({
+        Title = title, Desc = desc, Value = cfg[flag],
+        Callback = function(v) cfg[flag] = v; saveConfig(); if cb then cb(v) end end,
+    })
+end
+local function Button(tab, title, desc, icon, cb)
+    return tab:Button({ Title = title, Desc = desc, Icon = icon, Callback = function() task.spawn(cb) end })
+end
+local function pick(v) if type(v) == "table" then return v[1] end return v end
+
+-- Build
+local TBuild = Window:Tab({ Title = "Build", Icon = "hammer" })
+statusPara = TBuild:Paragraph({ Title = "Status", Desc = status })
+TBuild:Dropdown({
+    Title = "Glass Theme",
+    Desc = "Every theme is see-through glass; this picks the tint, lights and sounds.",
+    Values = THEME_NAMES,
+    Value = cfg.theme,
+    Callback = function(v)
+        v = pick(v)
+        if THEMES[v] then cfg.theme = v; saveConfig() end
+    end,
+})
+Button(TBuild, "Auto Build", "Turns your whole elevator into glass with the theme's lights, screen and sounds.", "sparkles", autoBuild)
+Button(TBuild, "Look Only", "Glass and colours, keeps your current sounds.", "palette", function()
+    if busy then return end
+    busy = true
+    if claimOne() then
+        local okCount, total = applyTheme(THEMES[cfg.theme], false)
+        if okCount then setStatus(("Look done: %d/%d"):format(okCount, total)) end
+    end
+    busy = false
+end)
+TBuild:Section({ Title = "Options" })
+Toggle(TBuild, "Glass Floor", "See-through floor too.", "glassFloor")
+Toggle(TBuild, "Glass Shaft", "The shaft walls go glass, so you see the building ride past.", "glassShaft")
+Toggle(TBuild, "Sounds With Build", "Auto Build also sets the theme's music and sounds.", "doSounds")
+Toggle(TBuild, "Max Size", "Auto Build expands the elevator to the biggest size the game allows.", "expand")
+
+-- Size & Speed
+local TSize = Window:Tab({ Title = "Size & Speed", Icon = "maximize-2" })
+Button(TSize, "Expand To Max", "23 x 20 x 20, the biggest the game allows.", "maximize", function()
+    if setSize(maxSize()) then notify("Elevator expanded to max size") end
+end)
+Button(TSize, "Default Size", "Back to 12 x 11.5 x 12.", "minimize", function()
+    if Common and setSize(Common.DefaultSize()) then notify("Elevator back to default size") end
+end)
+TSize:Slider({
+    Title = "Lift Speed",
+    Desc = "Default is 10. The server won't go above 17.",
+    Step = 1,
+    Value = { Min = 5, Max = 17, Default = math.clamp(cfg.liftSpeed, 5, 17) },
+    Callback = function(v)
+        v = tonumber(v)
+        if not v then return end
+        cfg.liftSpeed = v
+        saveConfig()
+        task.spawn(function()
+            local got = setSpeed(v)
+            if got then notify("Lift speed " .. tostring(got)) end
+        end)
+    end,
+})
+
+-- Design
+local TDesign = Window:Tab({ Title = "Design", Icon = "door-open" })
+local doorValues = { "Keep current" }
+for i = 1, 12 do table.insert(doorValues, "Door " .. i) end
+TDesign:Dropdown({
+    Title = "Door Style",
+    Desc = "One of the game's door designs (the same list as its menu).",
+    Values = doorValues,
+    Value = cfg.doorType > 0 and ("Door " .. cfg.doorType) or "Keep current",
+    Callback = function(v)
+        v = pick(v)
+        local n = tonumber(tostring(v):match("%d+"))
+        cfg.doorType = n or 0
+        saveConfig()
+        if n then task.spawn(function()
+            if call("ChangeDoors", n) then notify("Door style " .. n) else notify("Door " .. n .. " isn't available") end
+        end) end
+    end,
+})
+TDesign:Dropdown({
+    Title = "Door Frame",
+    Values = { "Frame 1", "Frame 2" },
+    Value = "Frame 1",
+    Callback = function(v)
+        local n = tonumber(tostring(pick(v)):match("%d+"))
+        if n then task.spawn(call, "ChangeFrame", n) end
+    end,
+})
+local BUTTON_NAMES = { "Default", "Round", "Square", "Round (2)", "Oval", "Triangle", "Rectangle" }
+TDesign:Dropdown({
+    Title = "Button Style",
+    Values = BUTTON_NAMES,
+    Value = BUTTON_NAMES[THEMES[cfg.theme].buttons],
+    Callback = function(v)
+        v = pick(v)
+        for i, name in ipairs(BUTTON_NAMES) do
+            if name == v then task.spawn(call, "ChangeButtons", i) end
+        end
+    end,
+})
+local FONT_NAMES = { "Default", "12 Segment", "8 Segment", "Squares", "Dots", "Stripes" }
+TDesign:Dropdown({
+    Title = "Screen Font",
+    Desc = "The floor number screen.",
+    Values = FONT_NAMES,
+    Value = FONT_NAMES[THEMES[cfg.theme].font],
+    Callback = function(v)
+        v = pick(v)
+        for i, name in ipairs(FONT_NAMES) do
+            if name == v then task.spawn(call, "ChangeFont", i) end
+        end
+    end,
+})
+
+-- Music
+local TMusic = Window:Tab({ Title = "Music", Icon = "music" })
+local musicNames = {}
+for _, m in ipairs(MUSIC) do table.insert(musicNames, m[1]) end
+TMusic:Dropdown({
+    Title = "Elevator Music",
+    Desc = "The game's own songs. Plays for everyone in your elevator.",
+    Values = musicNames,
+    Value = musicNames[1],
+    Callback = function(v)
+        v = pick(v)
+        for _, m in ipairs(MUSIC) do
+            if m[1] == v then task.spawn(function()
+                if call("ChangeSound", m[2], "MUSIC") then notify("Now playing: " .. m[1]) end
+            end) end
+        end
+    end,
+})
+TMusic:Input({
+    Title = "Custom Music ID",
+    Desc = "Paste a Roblox audio ID. It has to be public or allowed in this game, or it plays nothing.",
+    Placeholder = "e.g. 1837113732",
+    Callback = function(text)
+        local id = tostring(text):match("%d+")
+        if not id then return end
+        task.spawn(function()
+            if call("ChangeSound", id, "MUSIC") then notify("Custom music set: " .. id) else notify("The game refused that ID") end
+        end)
+    end,
+})
+Button(TMusic, "No Music", "Silence.", "volume-x", function() call("ChangeSound", 101, "MUSIC") end)
+
+-- Lights
+local TLights = Window:Tab({ Title = "Lights", Icon = "lightbulb" })
+Toggle(TLights, "Light Show", "Lights, buttons and screen text cycle through the theme's colours. Everyone sees it.", "lightShow")
+TLights:Slider({
+    Title = "Show Speed",
+    Desc = "Seconds between colour changes.",
+    Step = 1,
+    Value = { Min = 2, Max = 10, Default = math.max(2, cfg.showSpeed) },
+    Callback = function(v) v = tonumber(v); if v then cfg.showSpeed = v; saveConfig() end end,
+})
+
+-- Reset
+local TReset = Window:Tab({ Title = "Reset", Icon = "rotate-ccw" })
+TReset:Paragraph({ Title = "Tip", Desc = "Want to keep your current look? Save it in the game's own Saves page first." })
+Button(TReset, "Reset To Default", "Puts the game's default elevator look and sounds back.", "undo-2", resetDefault)
+
+-- Misc
+local TMisc = Window:Tab({ Title = "Misc", Icon = "settings-2" })
+Button(TMisc, "Join Discord", DISCORD_INVITE, "message-circle", function()
+    if setclipboard then pcall(setclipboard, DISCORD_INVITE); notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
+end)
+Button(TMisc, "Unload", "Turns everything off and closes Veltrix.", "power", function()
+    if env.VeltrixElevators then env.VeltrixElevators.Destroy() end
+end)
+
+pcall(function() Window:SelectTab(1) end)
+
+env.VeltrixElevators = {
+    cfg = cfg,
+    autoBuild = autoBuild,
+    status = function() return status end,
+    Destroy = function()
+        alive = false
+        cfg.lightShow = false
+        pcall(function() Window:Destroy() end)
+        env.VeltrixElevators = nil
+    end,
+}
+
+if not Remotes or not Common then notify("Couldn't find the elevator remotes - the game may have updated") end
+notify(ownsElevator() and "Veltrix Elevators loaded - pick a glass theme and hit Auto Build"
+    or "Veltrix Elevators loaded - Auto Build will claim a free elevator for you")
