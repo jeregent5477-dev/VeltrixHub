@@ -9,6 +9,7 @@
     every player who walks into your gallery sees it.
 
     CHANGELOG V1.1
+    - Removed the teleport pad from the Auto Build layout
     - Music tab: every Roblox song on the gallery radio (read live from the game)
     - Add Selected Song and Add All Radio Songs buttons
 
@@ -303,7 +304,6 @@ local LAYOUT = {
     -- entrance
     { "Gumball Machine", -12, -18, 2, "accent" },
     { "Gumball Machine", 12, -18, 2, "accent" },
-    { "Teleport Pad", 0, -22, 0, "accent" },
 }
 
 --==================================================================
