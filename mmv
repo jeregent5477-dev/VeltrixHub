@@ -548,9 +548,29 @@ throwKnifeAtRemote = function(tHrp)
     return true
 end
 
-local BOMB_CD = 3.1
+-- cooldowns from the bombs' own client scripts: GoldBomb wait(3), FakeBomb firerate 22
+local BOMB_CD = { GoldBomb = 3.1, FakeBomb = 22.1 }
 local bombUsed = {}
-local function bombReady(name) return os.clock() - (bombUsed[name] or -1e9) >= BOMB_CD end
+local function bombReady(name) return os.clock() - (bombUsed[name] or -1e9) >= (BOMB_CD[name] or 3.1) end
+
+-- The copy in Backpack.Toys only exists on your client: its Remote does nothing on the server.
+-- The game equips a toy by asking the server for a real copy (Animate: Remotes.Extras.ReplicateToy),
+-- so this does exactly the same. A server copy you already hold is reused.
+local ReplicateToy
+pcall(function() ReplicateToy = ReplicatedStorage:WaitForChild("Remotes", 5):WaitForChild("Extras", 5):WaitForChild("ReplicateToy", 5) end)
+local function serverToy(name, char)
+    char = char or lp.Character
+    local held = char and char:FindFirstChild(name)
+    if held and held:IsA("Tool") then return held end
+    local loose = lp.Backpack:FindFirstChild(name)
+    local toys = lp.Backpack:FindFirstChild("Toys")
+    if loose and loose:IsA("Tool") and not (toys and toys:FindFirstChild(name) == loose) then return loose end
+    if not (toys and toys:FindFirstChild(name)) or not ReplicateToy then return nil end
+    local ok, tool = pcall(function() return ReplicateToy:InvokeServer(name) end)
+    if not ok or typeof(tool) ~= "Instance" then return nil end
+    tool.Parent = lp.Backpack
+    return tool
+end
 
 local bothFlip = false
 local function getBomb(char)
@@ -564,11 +584,15 @@ local function getBomb(char)
     end
     local soonest
     for _, name in ipairs(order) do
-        local b = (toys and toys:FindFirstChild(name)) or lp.Backpack:FindFirstChild(name) or (char and char:FindFirstChild(name))
-        if b and b:FindFirstChild("Remote") then
-            if bombReady(name) then return b, toys end
-            local left = BOMB_CD - (os.clock() - bombUsed[name])
-            if not soonest or left < soonest then soonest = left end
+        local owned = (toys and toys:FindFirstChild(name)) or lp.Backpack:FindFirstChild(name) or (char and char:FindFirstChild(name))
+        if owned then
+            if bombReady(name) then
+                local b = serverToy(name, char)
+                if b and b:FindFirstChild("Remote") then return b, toys end
+            else
+                local left = BOMB_CD[name] - (os.clock() - bombUsed[name])
+                if not soonest or left < soonest then soonest = left end
+            end
         end
     end
     return nil, toys, soonest
@@ -603,7 +627,6 @@ local function bombJump(force)
         task.delay(0.12, function()
             if cfg.autoEquipBomb and not prev then return end
             pcall(function() hum:UnequipTools() end)
-            if toys and fb.Parent ~= toys then pcall(function() fb.Parent = toys end) end
             if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
         end)
 
@@ -775,8 +798,13 @@ local function equipBombOnce(char)
         if not cfg.autoEquipBomb or lp.Character ~= char then return end
         local _, _, hum = getChar()
         if hum and not char:FindFirstChildOfClass("Tool") then
+            -- same as picking it in the game's emote menu: server copy, into Backpack, then equip
             local fb = getBomb(char)
-            if fb then pcall(hum.EquipTool, hum, fb) end
+            if fb then
+                fb.Parent = lp.Backpack
+                task.wait()
+                pcall(hum.EquipTool, hum, fb)
+            end
         end
     end)
 end
