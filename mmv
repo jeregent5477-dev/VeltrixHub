@@ -4,6 +4,14 @@
     Discord: https://discord.gg/DvFE6cVV5N
 
     loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mmv"))()
+
+    CHANGELOG
+    - Pro Autoplayer: takes over only when the Murderer is close, jukes, strafes, breaks line of sight,
+      bomb jumps, wallhops, flicks the camera, then hands control back. Shoots as Sheriff,
+      hunts and stabs as Murderer, walks to the dropped gun when it's safe
+    - Reach Stab with Stab Reach 5-100, Aura Range up to 100
+    - Bomb jump and wallhop are legit now: real bomb, real jump press, no velocity boosts
+    - Bombs equip through the game's own toy system, so they never break
 ]]
 
 local SCRIPT_URL = "https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mmv"
@@ -91,6 +99,16 @@ local cfg = {
     noclip = false,
     infJump = false,
     hideName = false,
+    autoplay = false,
+    apRange = 25,
+    apBomb = true,
+    apFlick = true,
+    apWallhop = true,
+    apGun = true,
+    apShoot = true,
+    apHunt = true,
+    reachStab = false,
+    stabReach = 15,
 }
 
 local canFile = writefile and readfile and isfile
@@ -598,68 +616,62 @@ local function getBomb(char)
     return nil, toys, soonest
 end
 
--- A real bomb jump: bomb at your feet while you're on the ground, then jump the
--- frame the blast hits you. The blast and the jump stack (~95 up instead of ~50).
--- Humans miss the frame; this waits for the blast itself, so it can't.
-local JUMP_V = 50
+-- A real bomb jump, done the way a player does it: the game's own bomb (server copy, power 50
+-- like its Client script), thrown at the ground just behind you so the blast pushes you along
+-- `dir`, and a real jump pressed on the frame the blast reaches you. Nothing here sets your
+-- velocity: how high you go is whatever the game's blast and your normal jump give.
 local lastBomb = 0
-local function bombJump(force)
+local function bombJump(force, dir)
     local char, hrp, hum = getChar()
-    if not char or os.clock() - lastBomb < 0.6 then return end
-    lastBomb = os.clock()
-    local fb, toys, cdLeft = getBomb(char)
+    if not char or os.clock() - lastBomb < 0.6 then return false end
+    local fb, _, cdLeft = getBomb(char)
     if not fb then
         if cdLeft and not force then notify(("Bomb recharging: %ds"):format(math.ceil(cdLeft))) end
-        if cfg.bombMode ~= "Boost" and not force then return end
+        return false
     end
+    lastBomb = os.clock()
 
-    local move = hum.MoveDirection * Vector3.new(1, 0, 1)
-    local look = move.Magnitude > 0.1 and move.Unit or (hrp.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
-
-    if fb then
-        local prev = char:FindFirstChildOfClass("Tool")
-        if fb.Parent ~= char then hum:EquipTool(fb) RunService.Heartbeat:Wait() end
-        local groundY = hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2
-        local feet = hrp.Position * Vector3.new(1, 0, 1) + Vector3.new(0, groundY, 0) + look * 1.5
-        bombUsed[fb.Name] = os.clock()
-        pcall(function() fb.Remote:FireServer(CFrame.new(feet), 50) end)
-
-        task.delay(0.12, function()
-            if cfg.autoEquipBomb and not prev then return end
-            pcall(function() hum:UnequipTools() end)
-            if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
-        end)
-
-        -- wait for the blast: an Explosion near us, or our velocity kicked up by it
-        local hit, t0 = false, os.clock()
-        local lastVy = hrp.AssemblyLinearVelocity.Y
-        local ec = workspace.DescendantAdded:Connect(function(d)
-            if d:IsA("Explosion") and (d.Position - hrp.Position).Magnitude < 18 then hit = true end
-        end)
-        while not force and not hit and os.clock() - t0 < 1.4 and hrp.Parent do
-            RunService.Heartbeat:Wait()
-            local vy = hrp.AssemblyLinearVelocity.Y
-            if vy - lastVy > 25 and hum:GetState() ~= Enum.HumanoidStateType.Jumping then hit = true end
-            lastVy = vy
-        end
-        ec:Disconnect()
-
-        if hit and hrp.Parent then
-            -- the jump, on the exact frame of the blast
-            local v = hrp.AssemblyLinearVelocity
-            local up = math.max(v.Y, 40) + JUMP_V
-            local fwd = Vector3.new(v.X, 0, v.Z)
-            if fwd.Magnitude < 20 then fwd = look * 20 end
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-            hrp.AssemblyLinearVelocity = Vector3.new(fwd.X, up, fwd.Z)
-            return
-        end
-        if cfg.bombMode ~= "Boost" and not force then return end
+    local flat = Vector3.new(1, 0, 1)
+    if not dir or (dir * flat).Magnitude < 0.1 then
+        local move = hum.MoveDirection * flat
+        dir = move.Magnitude > 0.1 and move or hrp.CFrame.LookVector * flat
     end
+    dir = (dir * flat).Unit
 
-    if hum.FloorMaterial ~= Enum.Material.Air then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-    RunService.Heartbeat:Wait()
-    if hrp.Parent then hrp.AssemblyLinearVelocity = Vector3.new(look.X * 38, 92, look.Z * 38) end
+    local prev = char:FindFirstChildOfClass("Tool")
+    if fb.Parent ~= char then
+        fb.Parent = lp.Backpack
+        RunService.Heartbeat:Wait()
+        hum:EquipTool(fb)
+        RunService.Heartbeat:Wait()
+    end
+    local groundY = hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2
+    local spot = hrp.Position * flat + Vector3.new(0, groundY, 0) - dir * 1.5
+    bombUsed[fb.Name] = os.clock()
+    pcall(function() fb.Remote:FireServer(CFrame.new(spot), 50) end)
+
+    task.delay(0.15, function()
+        if cfg.autoEquipBomb and not prev then return end
+        pcall(function() hum:UnequipTools() end)
+        if prev and prev ~= fb and prev.Parent then pcall(hum.EquipTool, hum, prev) end
+    end)
+
+    -- wait for the blast: an Explosion near us, or our velocity kicked up by it
+    local hit, t0 = false, os.clock()
+    local lastVy = hrp.AssemblyLinearVelocity.Y
+    local ec = workspace.DescendantAdded:Connect(function(d)
+        if d:IsA("Explosion") and (d.Position - hrp.Position).Magnitude < 18 then hit = true end
+    end)
+    while not hit and os.clock() - t0 < 1.6 and hrp.Parent do
+        RunService.Heartbeat:Wait()
+        local vy = hrp.AssemblyLinearVelocity.Y
+        if vy - lastVy > 20 and hum:GetState() ~= Enum.HumanoidStateType.Jumping then hit = true end
+        lastVy = vy
+    end
+    ec:Disconnect()
+    -- the jump key, on the blast frame (only does anything if you're still on the ground)
+    if hit and hrp.Parent and hum.FloorMaterial ~= Enum.Material.Air then hum.Jump = true end
+    return hit
 end
 
 
@@ -696,7 +708,7 @@ local function whTurn(hrp, totalDeg, frames, locked)
         done = target
         local cam = workspace.CurrentCamera
         cam.CFrame = cam.CFrame * CFrame.Angles(0, math.rad(step), 0)
-        if not locked and hrp.Parent then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(step), 0) end
+        if not locked and hrp and hrp.Parent then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(step), 0) end
         RunService.RenderStepped:Wait()
     end
 end
@@ -716,11 +728,12 @@ local function whHop(hrp, hum, wall)
     task.wait(whRand(0.005, 0.03))
     if hrp.Parent and hum.Health > 0 then
         whTurn(hrp, sign * angle, math.random(2, 3), locked)
-        hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        RunService.Heartbeat:Wait()
-        if hrp.Parent and hrp.AssemblyLinearVelocity.Y < whJumpVelocity(hum) * 0.6 then
-            local v = hrp.AssemblyLinearVelocity
-            hrp.AssemblyLinearVelocity = Vector3.new(v.X, whJumpVelocity(hum), v.Z)
+        -- the jump key, held for a few frames like a player would: it only goes off if the
+        -- flick put your foot on the wall's edge, same as a real wallhop. No forced state, no velocity.
+        for _ = 1, 4 do
+            hum.Jump = true
+            RunService.Heartbeat:Wait()
+            if not hrp.Parent or hrp.AssemblyLinearVelocity.Y > whJumpVelocity(hum) * 0.5 then break end
         end
         task.wait(whRand(0.03, 0.07))
         whTurn(hrp, -sign * angle * whRand(0.9, 1.0), math.random(3, 5), locked)
@@ -730,8 +743,12 @@ local function whHop(hrp, hum, wall)
 end
 
 connect(RunService.Heartbeat, function()
-    if not cfg.wallhop or whBusy or os.clock() < whNext then return end
-    if not UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:GetFocusedTextBox() then return end
+    if whBusy or os.clock() < whNext then return end
+    local auto = env.VeltrixAutoplayActive and env.VeltrixAutoplayActive()
+    if not auto then
+        if not cfg.wallhop then return end
+        if not UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:GetFocusedTextBox() then return end
+    end
     local char, hrp, hum = getChar()
     if not char or hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
     if hrp.AssemblyLinearVelocity.Y > 6 then return end
@@ -893,6 +910,317 @@ connect(RunService.Heartbeat, function()
     local closing = (mHrp.AssemblyLinearVelocity - hrp.AssemblyLinearVelocity):Dot(offset.Unit)
     local rushing = m.Character:FindFirstChild("Knife") and dist <= cfg.jukeRange and closing > 3
     if throwing or rushing then task.spawn(juke, mHrp, throwing and not rushing) end
+end)
+
+--==================================================================
+-- autoplayer: plays like a pro only while it matters, then hands control back
+--==================================================================
+local PathfindingService = game:GetService("PathfindingService")
+local FLAT = Vector3.new(1, 0, 1)
+local ap = { active = false, mode = nil, lastDir = nil, zig = 1, zigAt = 0, thinkAt = 0, dir = nil,
+    releaseAt = nil, busy = false, path = nil, pathIdx = 1, pathAt = 0, planning = false, shotAt = 0, flickAt = 0 }
+local apParams = RaycastParams.new()
+apParams.FilterType = Enum.RaycastFilterType.Exclude
+apParams.IgnoreWater = true
+
+local APDIRS = {}
+for i = 0, 23 do
+    local a = i / 24 * math.pi * 2
+    APDIRS[#APDIRS + 1] = Vector3.new(math.cos(a), 0, math.sin(a))
+end
+
+local function apTake(mode, msg)
+    if ap.mode ~= mode then ap.path, ap.pathAt = nil, 0 end
+    ap.mode = mode
+    jukeNext = os.clock() + 0.5 -- the old Auto Juke stays out of the autoplayer's way
+    if not ap.active then
+        ap.active = true
+        if Controls then pcall(function() Controls:Disable() end) end
+        notify(msg)
+    end
+end
+
+local function apRelease(msg)
+    if not ap.active then return end
+    ap.active, ap.mode, ap.path, ap.releaseAt, ap.lastDir = false, nil, nil, nil, nil
+    local _, _, hum = getChar()
+    if hum then hum:Move(Vector3.zero, false) end
+    if Controls then pcall(function() Controls:Enable() end) end
+    if msg then notify(msg) end
+end
+env.VeltrixAutoplayActive = function() return ap.active and ap.mode == "escape" and cfg.apWallhop end
+
+local function apFree(char, origin, dir, len)
+    apParams.FilterDescendantsInstances = { char, workspace.CurrentCamera }
+    local hit = workspace:Raycast(origin, dir * len, apParams)
+    return hit and hit.Distance or len
+end
+
+local function apFloor(char, pos)
+    apParams.FilterDescendantsInstances = { char, workspace.CurrentCamera }
+    return workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), apParams) ~= nil
+end
+
+local function apBlocked(fromPos, toPos, ignore)
+    apParams.FilterDescendantsInstances = ignore
+    return workspace:Raycast(fromPos, toPos - fromPos, apParams) ~= nil
+end
+
+-- turn the camera like a player flicking their mouse (eased over a few frames, body left alone)
+local function apFlick(dir)
+    if not cfg.apFlick or os.clock() < ap.flickAt then return end
+    ap.flickAt = os.clock() + whRand(0.35, 0.6)
+    local look = workspace.CurrentCamera.CFrame.LookVector * FLAT
+    if look.Magnitude < 0.1 then return end
+    look = look.Unit
+    local deg = math.deg(math.atan2(look:Cross(dir).Y, look:Dot(dir)))
+    task.spawn(whTurn, nil, -deg * whRand(0.85, 1), math.random(4, 6), true)
+end
+
+-- Where would a pro go right now? Score every direction: room to run, floor under it,
+-- distance gained on where the Murderer is heading, walls between you and them (no throw lane),
+-- sideways strafing when a throw is coming, and no jittery flip-flopping.
+local function apEscapeDir(char, hrp, mChar, mHrp, throwingNow)
+    local my = hrp.Position
+    local mPos = mHrp.Position + mHrp.AssemblyLinearVelocity * FLAT * 0.35
+    local away = (my - mPos) * FLAT
+    away = away.Magnitude > 0.1 and away.Unit or -(hrp.CFrame.LookVector * FLAT).Unit
+    local side = Vector3.new(-away.Z, 0, away.X)
+    if os.clock() > ap.zigAt then
+        ap.zig = -ap.zig
+        ap.zigAt = os.clock() + whRand(0.3, 0.65)
+    end
+    local head = mChar:FindFirstChild("Head")
+    local eye = head and head.Position or (mHrp.Position + Vector3.new(0, 1.5, 0))
+    local nowDist = (my - mPos).Magnitude
+    local best, bestScore, bestFree
+    for _, d in ipairs(APDIRS) do
+        local free = apFree(char, my, d, 12)
+        local step = math.min(free, 8)
+        local nextP = my + d * step
+        local score = free * 0.7
+        if free < 2.5 then score -= 100 end
+        if not apFloor(char, my + d * math.min(free, 5)) then score -= 80 end
+        score += ((nextP - mPos).Magnitude - nowDist) * 1.6
+        score += d:Dot(away) * 5
+        if throwingNow then
+            score += math.abs(d:Dot(side)) * 9 + d:Dot(side * ap.zig) * 5
+        else
+            score += d:Dot(side * ap.zig) * 1.5
+        end
+        if apBlocked(eye, nextP + Vector3.new(0, 1.5, 0), { char, mChar }) then score += 8 end
+        if ap.lastDir then score += d:Dot(ap.lastDir) * 3 end
+        if not bestScore or score > bestScore then best, bestScore, bestFree = d, score, free end
+    end
+    return best, side, bestFree
+end
+
+local function apEscape(char, hrp, hum, m, mChar, mHrp, dist, throwingNow)
+    if ap.busy then return end
+    local closing = (mHrp.AssemblyLinearVelocity - hrp.AssemblyLinearVelocity):Dot(((hrp.Position - mHrp.Position) * FLAT).Unit)
+    -- right on top of you: the clutch a pro would do
+    if dist < 7.5 and closing > 1 and mChar:FindFirstChild("Knife") then
+        ap.busy = true
+        task.spawn(function()
+            local dir, side = apEscapeDir(char, hrp, mChar, mHrp, false)
+            local cut = (side * ap.zig * 0.85 + dir * 0.5).Unit
+            apFlick(cut)
+            if cfg.apBomb and hum.FloorMaterial ~= Enum.Material.Air and getBomb(char) then
+                hum:Move(cut, false)
+                bombJump(true, cut)
+            else
+                if math.random() < 0.6 then hum.Jump = true end
+                local t0, t1 = os.clock(), whRand(0.16, 0.26)
+                while os.clock() - t0 < t1 and hrp.Parent do hum:Move(cut, false) RunService.Heartbeat:Wait() end
+                ap.zig = -ap.zig
+            end
+            ap.lastDir = cut
+            ap.busy = false
+        end)
+        return
+    end
+    if os.clock() >= ap.thinkAt then
+        ap.thinkAt = os.clock() + whRand(0.08, 0.14) -- reaction time, not frame-perfect
+        local dir, _, free = apEscapeDir(char, hrp, mChar, mHrp, throwingNow)
+        if ap.lastDir and dir:Dot(ap.lastDir) < 0 then apFlick(dir) end
+        ap.dir, ap.lastDir = dir, dir
+        -- boxed in with the Murderer close: jump into the wall and let the wallhop take it
+        if free < 3 and dist < 14 and hum.FloorMaterial ~= Enum.Material.Air then hum.Jump = true end
+        -- a throw lane is open: a hop now and then, like a pro dodging
+        if throwingNow and hum.FloorMaterial ~= Enum.Material.Air and math.random() < 0.3 then hum.Jump = true end
+    end
+    if ap.dir then hum:Move(ap.dir, false) end
+end
+
+-- walk to the dropped gun with the game's pathfinding (no teleport), only when it's safe
+local function apGunSafe(hrp, drop, mHrp)
+    if not mHrp then return true end
+    local mine = (drop.Position - hrp.Position).Magnitude
+    local theirs = (drop.Position - mHrp.Position).Magnitude
+    return theirs > mine + 10 and theirs > 22
+end
+
+local function apWalkPath(char, hrp, hum, goal, replanEvery)
+    -- plan in the background; walk straight at the goal until the first plan is ready
+    if os.clock() > ap.pathAt and not ap.planning then
+        ap.pathAt = os.clock() + (replanEvery or 1.2)
+        ap.planning = true
+        local from = hrp.Position
+        task.spawn(function()
+            local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+            local ok = pcall(function() path:ComputeAsync(from, goal) end)
+            if ok and path.Status == Enum.PathStatus.Success then
+                ap.path, ap.pathIdx = path:GetWaypoints(), 2
+            else
+                ap.path = nil
+            end
+            ap.planning = false
+        end)
+    end
+    local wp = ap.path and ap.path[ap.pathIdx]
+    if wp then
+        local to = (wp.Position - hrp.Position) * FLAT
+        if to.Magnitude < 2.2 then
+            ap.pathIdx += 1
+            wp = ap.path[ap.pathIdx]
+        end
+    end
+    local target = wp and wp.Position or goal
+    if wp and wp.Action == Enum.PathWaypointAction.Jump and hum.FloorMaterial ~= Enum.Material.Air then hum.Jump = true end
+    local to = (target - hrp.Position) * FLAT
+    if to.Magnitude > 0.1 then hum:Move(to.Unit, false) end
+end
+
+-- sheriff: shoot like a player would, not like an aimbot. Only once the Murderer has the knife
+-- out where you can see it (so everyone else can see why you shot), only after you've kept them
+-- in sight for a human reaction time, then a quick eased aim and the shot.
+local function apShoot(m, mChar, mHrp)
+    local head = lp.Character and lp.Character:FindFirstChild("Head")
+    local knifeOut = mChar:FindFirstChild("Knife") ~= nil
+    local seen = head and knifeOut and hasLineOfSight(head.Position, mHrp)
+    if not seen then
+        ap.losSince, ap.losNeed = nil, nil
+        return
+    end
+    if not ap.losSince then
+        ap.losSince, ap.losNeed = os.clock(), whRand(0.55, 1.05)
+        return
+    end
+    if os.clock() - ap.losSince < ap.losNeed or os.clock() - ap.shotAt < 2 or ap.busy then return end
+    ap.shotAt = os.clock()
+    ap.busy = true
+    task.spawn(function()
+        local cam = workspace.CurrentCamera
+        local frames = math.random(7, 10)
+        for i = 1, frames do
+            if not mHrp.Parent then break end
+            local aim = predictPos(mHrp) + Vector3.new(0, 1.2, 0)
+            local t = 1 - (1 - i / frames) ^ 2
+            cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aim), t)
+            RunService.RenderStepped:Wait()
+        end
+        task.wait(whRand(0.03, 0.09))
+        if mHrp.Parent and head.Parent and hasLineOfSight(head.Position, mHrp) then shootMurderer() end
+        ap.losSince, ap.losNeed = nil, nil
+        ap.busy = false
+    end)
+end
+
+-- murderer: hunt the closest player, stab inside your reach, throw when they're in the open
+local function apHunt(char, hrp, hum)
+    local best, bestD
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local _, tHrp = getChar(p)
+            if tHrp and not inLobby(tHrp.Position) then
+                local d = (tHrp.Position - hrp.Position).Magnitude
+                if not bestD or d < bestD then best, bestD = tHrp, d end
+            end
+        end
+    end
+    if not best then return false end
+    if bestD <= cfg.stabReach then
+        task.spawn(stab, best)
+    else
+        local head = char:FindFirstChild("Head")
+        if bestD > 20 and bestD < 90 and head and hasLineOfSight(head.Position, best) then task.spawn(throwKnifeAt, best) end
+    end
+    apWalkPath(char, hrp, hum, best.Position, 0.5) -- targets move: re-plan often
+    return true
+end
+
+connect(RunService.Heartbeat, function()
+    if not cfg.autoplay then
+        if ap.active then apRelease() end
+        return
+    end
+    local char, hrp, hum = getChar()
+    if not char or inLobby(hrp.Position) then
+        if ap.active then apRelease() end
+        return
+    end
+    local m = roles.murderer
+
+    -- you're the Murderer
+    if m == lp then
+        if cfg.apHunt then
+            apTake("hunt", "Veltrix is autoplaying: hunting as Murderer")
+            if not apHunt(char, hrp, hum) then apRelease("No one left to hunt, controls are yours") end
+        elseif ap.active then
+            apRelease()
+        end
+        return
+    end
+    if ap.mode == "hunt" then apRelease() end
+
+    local mChar, mHrp = nil, nil
+    if m then mChar, mHrp = getChar(m) end
+    local dist = mHrp and (mHrp.Position - hrp.Position).Magnitude or math.huge
+
+    -- sheriff with a clear shot: take it
+    if cfg.apShoot and mHrp and findTool(lp, "Gun") and dist <= 90 then apShoot(m, mChar, mHrp) end
+
+    -- danger: the Murderer is close, or lining up a throw at you
+    local throwingNow = false
+    if mHrp and dist <= 75 and murdererThrowing(m) then
+        local head = mChar:FindFirstChild("Head")
+        throwingNow = head and hasLineOfSight(head.Position, hrp) or false
+    end
+    if mHrp and (dist <= cfg.apRange or throwingNow) then
+        ap.releaseAt = nil
+        if ap.mode ~= "escape" then ap.path = nil end
+        apTake("escape", "Veltrix is autoplaying: juking the Murderer. Get clear and you're back in control")
+        apEscape(char, hrp, hum, m, mChar, mHrp, dist, throwingNow)
+        return
+    end
+
+    if ap.mode == "escape" then
+        -- keep running until you're a little way clear, then hand it back
+        if dist > cfg.apRange + 10 then
+            ap.releaseAt = ap.releaseAt or (os.clock() + 0.7)
+            if os.clock() > ap.releaseAt then apRelease("You're clear, controls are yours again") return end
+        end
+        if mHrp then apEscape(char, hrp, hum, m, mChar, mHrp, dist, false) end
+        return
+    end
+
+    -- the gun is on the floor and it's safe to walk to it
+    local drop = cfg.apGun and not findTool(lp, "Gun") and findGunDrop()
+    if drop and apGunSafe(hrp, drop, mHrp) then
+        apTake("gun", "Veltrix is autoplaying: walking to the gun")
+        apWalkPath(char, hrp, hum, drop.Position)
+        return
+    end
+    if ap.mode == "gun" then apRelease(findTool(lp, "Gun") and "Got the gun, controls are yours" or "Gun's gone, controls are yours") end
+end)
+
+-- reach stab: click with the knife out and it stabs whoever is under your crosshair inside your reach
+connect(UserInputService.InputBegan, function(input, gpe)
+    if gpe or not cfg.reachStab or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    local char, hrp = getChar()
+    if not char or not char:FindFirstChild("Knife") then return end
+    local t = targetNearCursor(220)
+    if t and (t.Position - hrp.Position).Magnitude <= cfg.stabReach then task.spawn(stab, t) end
 end)
 
 --==================================================================
@@ -1234,7 +1562,9 @@ Slider(TCombat, "FOV", "Only pulls when the target is within this many degrees."
 TCombat:Section({ Title = "Murderer" })
 Button(TCombat, "Kill All", "Teleports behind every player and stabs.", "skull", killAll)
 Toggle(TCombat, "Kill Aura", "Stabs anyone inside the range.", "killAura")
-Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 20)
+Slider(TCombat, "Aura Range", "Studs.", "auraRange", 5, 100)
+Toggle(TCombat, "Reach Stab", "Click with the knife out: stabs whoever is under your crosshair inside Stab Reach.", "reachStab")
+Slider(TCombat, "Stab Reach", "Studs. Also how close Autoplay's Murderer gets before it stabs.", "stabReach", 5, 100)
 Toggle(TCombat, "Auto Throw Knife", "Throws at the closest player you can see, leading their movement.", "autoThrow")
 Dropdown(TCombat, "Throw Key", "Murderer: throws the knife at whoever is under your crosshair.", "throwKey", { "E", "R", "T" })
 Dropdown(TCombat, "Throw Style", "Legit presses the game's real throw key and aims like a player. Instant throws straight away.", "throwStyle", { "Legit", "Instant" })
@@ -1301,11 +1631,10 @@ Slider(TLocal, "WalkSpeed", nil, "walkSpeed", 16, 60, function() applyMovement()
 Slider(TLocal, "JumpPower", nil, "jumpPower", 50, 150, function() applyMovement() end)
 Toggle(TLocal, "Noclip", "Walk through walls.", "noclip")
 Toggle(TLocal, "Infinite Jump", "Jump again in mid-air.", "infJump")
-Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized camera flicks, every hop lands.", "wallhop")
+Toggle(TLocal, "Auto Wallhop", "Hold Space on a wall. Humanized flick and a real jump press, it only hops when a real wallhop would.", "wallhop")
 TLocal:Section({ Title = "Bomb Jump" })
 Button(TLocal, "Bomb Jump", "Throws your bomb at your feet and launches you.", "bomb", bombJump)
 Dropdown(TLocal, "Bomb", "Both alternates Gold and Fake.", "bombType", { "GoldBomb", "FakeBomb", "Both" })
-Dropdown(TLocal, "Bomb Jump Mode", "Legit = real bomb, perfect jump on the blast. Boost = also launches if the bomb fails.", "bombMode", { "Legit", "Boost" })
 Dropdown(TLocal, "Bomb Key", "Press to bomb jump.", "bombKey", { "B", "G", "V" })
 Toggle(TLocal, "Left Click Bomb Jump", "Left click with empty hands or a bomb out = bomb jump that never misses. Knife and gun clicks are left alone.", "clickBomb")
 Toggle(TLocal, "Auto Equip Bomb", "Puts your bomb in hand once when you spawn. Unequip it whenever you want.", "autoEquipBomb")
@@ -1314,6 +1643,20 @@ Toggle(TLocal, "Fall Clutch", "With Bomb Clutch on, also bomb jumps when you fal
 TLocal:Section({ Title = "Auto Juke" })
 Toggle(TLocal, "Auto Juke Murderer", "Humanized sidesteps when the Murderer rushes you or winds up a throw.", "autoJuke")
 Slider(TLocal, "Juke Range", "How close the Murderer gets before you juke.", "jukeRange", 6, 30)
+
+-- Autoplay
+local TAuto = Window:Tab({ Title = "Autoplay", Icon = "bot" })
+TAuto:Paragraph({ Title = "Pro Autoplayer", Desc = "Takes your controls only when the Murderer is close or lining up a throw, plays it like a pro, then hands control back when you're clear. You get a notification both ways." })
+Toggle(TAuto, "Autoplayer", "Juke, strafe, break line of sight, bomb jump and wallhop away from the Murderer.", "autoplay")
+Slider(TAuto, "Take Over Range", "How close the Murderer gets before it takes over. It lets go about 10 studs further out.", "apRange", 10, 60)
+TAuto:Section({ Title = "Moves" })
+Toggle(TAuto, "Bomb Jumps", "Clutch bomb jump when the Murderer is right on you.", "apBomb")
+Toggle(TAuto, "Camera Flicks", "Flicks your camera into the juke like a player would.", "apFlick")
+Toggle(TAuto, "Wallhops", "Wallhops out when you're boxed in.", "apWallhop")
+TAuto:Section({ Title = "Roles" })
+Toggle(TAuto, "Grab Dropped Gun", "Walks to the gun when it drops and the Murderer isn't near it. No teleport.", "apGun")
+Toggle(TAuto, "Shoot As Sheriff", "Waits until the Murderer has the knife out in view, reacts like a player, then aims and shoots. Never an instant shot.", "apShoot")
+Toggle(TAuto, "Hunt As Murderer", "Chases the closest player, stabs inside Stab Reach, throws when they're in the open.", "apHunt")
 
 -- Misc
 local TMisc = Window:Tab({ Title = "Misc", Icon = "settings-2" })
@@ -1489,6 +1832,9 @@ env.VeltrixMM2Hub = {
         if not alive then return end
         alive = false
         cfg.farm = false
+        cfg.autoplay = false
+        pcall(apRelease)
+        env.VeltrixAutoplayActive = nil
         stopTween()
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         table.clear(conns)
