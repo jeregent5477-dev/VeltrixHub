@@ -4,6 +4,16 @@
     Discord: https://discord.gg/DvFE6cVV5N
 
     loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mm2"))()
+
+    CHANGELOG V1.2
+    - Fling any player you pick from a list
+    - Steal Gun: flings the Sheriff and grabs the gun they drop
+    - Auto Steal Gun
+    - Safe Grab waits while the Murderer is camping the gun
+    - Gun Notify and a per-round Role Notify
+    - Round Info shows your role and how far the gun is
+    - Kill Aura goes for the closest player and skips the lobby
+    - Speed / Jump sliders reset properly, Unload puts you back to normal
 ]]
 
 local SCRIPT_URL = "https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/mm2"
@@ -84,6 +94,7 @@ local cfg = {
     hideName = false,
     safeGrab = true,
     gunNotify = true,
+    autoStealGun = false,
 }
 
 local canFile = writefile and readfile and isfile
@@ -587,6 +598,54 @@ local function flingPlayer(target, label)
     end
     flinging = false
     notify(flung and ("Flung " .. target.DisplayName .. "!") or ("Fling failed on " .. target.DisplayName))
+    return flung
+end
+
+--==================================================================
+-- steal gun: fling the Sheriff, wait for the gun to drop, grab it
+--==================================================================
+local stealing = false
+local function stealGun()
+    if stealing or flinging then return false end
+    if findTool(lp, "Knife") then notify("The Murderer can't pick up the gun") return false end
+    if findTool(lp, "Gun") then notify("You already have the gun") return false end
+    -- already on the floor: just grab it
+    if findGunDrop() then return grabGun(true) end
+    updateRoles()
+    local sheriff = roles.sheriff
+    if not sheriff or sheriff == lp then notify("Nobody has the gun") return false end
+    stealing = true
+    local ok = pcall(flingPlayer, sheriff, "Sheriff")
+    -- a flung Sheriff dies in the void a moment later, and that's when the gun drops
+    local t0 = os.clock()
+    local drop
+    while ok and alive and os.clock() - t0 < 5 do
+        drop = findGunDrop()
+        if drop then break end
+        task.wait(0.15)
+    end
+    stealing = false
+    if not drop then notify("The gun didn't drop") return false end
+    local got = grabGun(true)
+    if got then notify("Stole the gun!") end
+    return got
+end
+
+local function playerLabel(p)
+    return ("%s (@%s)"):format(p.DisplayName, p.Name)
+end
+local function playerFromLabel(label)
+    local name = label and label:match("%(@(.-)%)$")
+    return name and Players:FindFirstChild(name)
+end
+local function playerLabels()
+    local out = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then table.insert(out, playerLabel(p)) end
+    end
+    table.sort(out)
+    if #out == 0 then out[1] = "No players" end
+    return out
 end
 
 --==================================================================
@@ -912,7 +971,7 @@ local Window = WindUI:CreateWindow({
         Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
     },
 })
-Window:Tag({ Title = "V1.1", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+Window:Tag({ Title = "V1.2", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
 
 local function Toggle(tab, title, desc, flag, cb)
     return tab:Toggle({
@@ -1011,6 +1070,33 @@ Button(TCombat, "Fling Sheriff", "Spins into the Sheriff and launches them, then
     updateRoles()
     task.spawn(flingPlayer, roles.sheriff, "Sheriff")
 end)
+local flingPick
+local flingDrop = TCombat:Dropdown({
+    Title = "Fling Target",
+    Desc = "Pick who to fling.",
+    Values = playerLabels(),
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        flingPick = v
+    end,
+})
+local function refreshFlingList()
+    pcall(function() flingDrop:Refresh(playerLabels()) end)
+end
+connect(Players.PlayerAdded, refreshFlingList)
+connect(Players.PlayerRemoving, function(p)
+    if flingPick and playerFromLabel(flingPick) == p then flingPick = nil end
+    task.defer(refreshFlingList)
+end)
+Button(TCombat, "Fling Player", "Flings the player picked above, then puts you back.", "wind", function()
+    local target = playerFromLabel(flingPick)
+    if not target then notify("Pick a player first") return end
+    flingPlayer(target, target.DisplayName)
+end)
+Button(TCombat, "Refresh List", "Reloads the player list.", "refresh-cw", refreshFlingList)
+TCombat:Section({ Title = "Steal Gun" })
+Button(TCombat, "Steal Gun", "Flings the Sheriff, then grabs the gun they drop.", "hand", stealGun)
+Toggle(TCombat, "Auto Steal Gun", "Keeps stealing the gun from whoever has it (not while you're the Murderer).", "autoStealGun")
 
 -- Teleport
 local TTp = Window:Tab({ Title = "Teleport", Icon = "map-pin" })
@@ -1130,6 +1216,7 @@ pcall(function() Window:OnOpen(function() openBtn.Visible = false end) end)
 -- loops
 --==================================================================
 local lastMurderer, lastSheriff
+local lastStealTry = 0
 local roundNotified = false
 
 -- round boundaries: fresh notify, nothing left over from the last round
@@ -1212,6 +1299,17 @@ task.spawn(function()
                 end
             end
             lastSheriff = s
+        end
+
+        -- auto steal gun: fling whoever has it, then grab it (only when you're not the Murderer)
+        if cfg.autoStealGun and not drop and s and s ~= lp and not stealing and not flinging
+            and not findTool(lp, "Knife") and not findTool(lp, "Gun") and os.clock() - lastStealTry > 8 then
+            local _, hrp = getChar()
+            local _, sHrp = getChar(s)
+            if hrp and sHrp and not inLobby(hrp.Position) and not inLobby(sHrp.Position) then
+                lastStealTry = os.clock()
+                task.spawn(stealGun)
+            end
         end
 
         -- auto grab gun (waits while the Murderer is camping it, unless Safe Grab is off)
