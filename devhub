@@ -1,0 +1,860 @@
+--[[
+    Veltrix Hub | Developer Hub (auto build)
+    By: ZVLQRXS
+    Discord: https://discord.gg/DvFE6cVV5N
+
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/devhub"))()
+
+    Everything goes through the game's own Customize remote, so the build is real:
+    every player who walks into your gallery sees it.
+
+    CHANGELOG V1.0
+    - Auto Build: full theme + furniture layout in one click
+    - 4 themes: Midnight Neon, Crimson Club, Ice Lab, Gold Lounge
+    - Restyles walls, floor, ceiling, glass, door, molding, lights, name sign, likes board, info panel
+    - Product displays: glowing games/groups, floating models, spinning clothing
+    - Basement restyle
+    - Light Show: lights and trim cycle colors live
+    - Restore button puts your old look back
+    - Adds 5 songs from the game's own music library to your gallery playlist
+]]
+
+local SCRIPT_URL = "https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/devhub"
+local DISCORD_INVITE = "https://discord.gg/DvFE6cVV5N"
+local CONFIG_FILE = "VeltrixHub/DevHub.json"
+local SNAPSHOT_FILE = "VeltrixHub/DevHubBackup.json"
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- one copy at a time: re-running the loadstring replaces the old one
+if env.VeltrixDevHub and env.VeltrixDevHub.Destroy then
+    pcall(env.VeltrixDevHub.Destroy)
+end
+
+local alive = true
+local conns = {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+--==================================================================
+-- game modules
+--==================================================================
+local Furniture = require(ReplicatedStorage.Shared.Services.Furniture)
+local CustomizeMenu = require(ReplicatedStorage.Client.Systems.Player.GUI.GUI.Menus.Customize)
+local CustomizeEvent = CustomizeMenu.Events and CustomizeMenu.Events.Customize
+
+local WindUIRef
+local function notify(text)
+    if WindUIRef then
+        local ok = pcall(function() WindUIRef:Notify({ Title = "Veltrix", Content = text, Duration = 4, Icon = "bell" }) end)
+        if ok then return end
+    end
+    print("[Veltrix] " .. text)
+end
+
+--==================================================================
+-- config
+--==================================================================
+local canFile = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+
+local cfg = {
+    theme = "Midnight Neon",
+    buildFurniture = true,
+    clearFirst = true,
+    doBasement = true,
+    doProducts = true,
+    nameType = "DisplayName",
+    lightShow = false,
+    showSpeed = 2,
+    doMusic = true,
+}
+
+local function loadConfig()
+    if not canFile then return end
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+            for k, v in pairs(data) do
+                if cfg[k] ~= nil and type(cfg[k]) == type(v) then cfg[k] = v end
+            end
+        end
+    end)
+    cfg.lightShow = false
+end
+
+local function saveConfig()
+    if not canFile then return end
+    pcall(function()
+        if makefolder and isfolder and not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+    end)
+end
+loadConfig()
+
+--==================================================================
+-- themes
+--   colors are {r, g, b}; materials must be real Enum.Material names
+--==================================================================
+local THEMES = {
+    ["Midnight Neon"] = {
+        sections = {
+            Walls   = { Color = { 24, 19, 38 },  Material = "SmoothPlastic" },
+            Floor   = { Color = { 14, 12, 21 },  Material = "Marble" },
+            Ceiling = { Color = { 10, 9, 16 },   Material = "SmoothPlastic" },
+            Molding = { Color = { 170, 90, 255 }, Material = "Neon" },
+            Glass   = { Color = { 120, 70, 255 }, Material = "Glass" },
+            Door    = { Color = { 32, 27, 46 },  Material = "Metal" },
+            Lights  = { Color = { 190, 120, 255 } },
+            Sign    = { Color = { 18, 14, 28 }, Material = "Metal", Font = "Michroma",
+                        TextColor3 = { 238, 220, 255 }, TextStrokeColor3 = { 140, 60, 255 }, TextStrokeThickness = 1 },
+            Likes   = { Color = { 255, 70, 170 }, Material = "Neon", Font = "GothamBlack", ImageColor3 = { 255, 255, 255 },
+                        TextColor3 = { 255, 255, 255 }, TextStrokeColor3 = { 110, 0, 70 }, TextStrokeThickness = 1 },
+            Info    = { Font = "Michroma", TextColor3 = { 236, 226, 255 }, TextStrokeColor3 = { 60, 30, 110 }, TextStrokeThickness = 0.5 },
+        },
+        products = {
+            Games    = { Accent = "Purple", Glow = "Bright" },
+            Groups   = { Accent = "Pink", Glow = "Soft" },
+            Models   = { Float = "On", IconSize = "Large", Glow = "Bright", GlowColor = "Purple" },
+            Clothing = { Spin = "Always", SpinSpeed = "Slow" },
+        },
+        basement = {
+            Floor   = { Color = { 18, 16, 26 },  Material = "Marble" },
+            Walls   = { Color = { 28, 21, 42 },  Material = "SmoothPlastic" },
+            Ceiling = { Color = { 12, 10, 18 },  Material = "SmoothPlastic" },
+            Carpet  = { Color = { 120, 50, 200 }, Material = "Fabric" },
+            Molding = { Color = { 170, 90, 255 }, Material = "Neon" },
+            Pillars = { Color = { 32, 27, 46 },  Material = "Metal" },
+            Stairs  = { Color = { 24, 19, 38 },  Material = "Marble" },
+        },
+        furniture = { -- Furniture style: Color {r,g,b}, Material from the game's list
+            accent = { Color = { 150, 90, 230 }, Material = "SmoothPlastic" },
+            dark   = { Color = { 20, 20, 24 },   Material = "Metal" },
+            soft   = { Color = { 60, 62, 70 },   Material = "Fabric" },
+        },
+        cycle = { { 190, 120, 255 }, { 255, 70, 170 }, { 60, 210, 210 }, { 120, 70, 255 } },
+    },
+
+    ["Crimson Club"] = {
+        sections = {
+            Walls   = { Color = { 20, 14, 16 },  Material = "Slate" },
+            Floor   = { Color = { 12, 10, 11 },  Material = "Granite" },
+            Ceiling = { Color = { 9, 8, 9 },     Material = "SmoothPlastic" },
+            Molding = { Color = { 255, 40, 60 }, Material = "Neon" },
+            Glass   = { Color = { 200, 30, 50 }, Material = "Glass" },
+            Door    = { Color = { 28, 22, 24 },  Material = "DiamondPlate" },
+            Lights  = { Color = { 255, 90, 90 } },
+            Sign    = { Color = { 16, 12, 13 }, Material = "Metal", Font = "Bangers",
+                        TextColor3 = { 255, 236, 236 }, TextStrokeColor3 = { 220, 20, 40 }, TextStrokeThickness = 1 },
+            Likes   = { Color = { 255, 40, 60 }, Material = "Neon", Font = "Bangers", ImageColor3 = { 255, 255, 255 },
+                        TextColor3 = { 255, 255, 255 }, TextStrokeColor3 = { 90, 0, 10 }, TextStrokeThickness = 1 },
+            Info    = { Font = "GothamBold", TextColor3 = { 255, 236, 236 }, TextStrokeColor3 = { 90, 10, 20 }, TextStrokeThickness = 0.5 },
+        },
+        products = {
+            Games    = { Accent = "Red", Glow = "Bright" },
+            Groups   = { Accent = "Orange", Glow = "Soft" },
+            Models   = { Float = "On", IconSize = "Large", Glow = "Bright", GlowColor = "Red" },
+            Clothing = { Spin = "Always", SpinSpeed = "Normal" },
+        },
+        basement = {
+            Floor   = { Color = { 14, 11, 12 },  Material = "Granite" },
+            Walls   = { Color = { 24, 16, 18 },  Material = "Brick" },
+            Ceiling = { Color = { 10, 8, 9 },    Material = "SmoothPlastic" },
+            Carpet  = { Color = { 150, 20, 35 }, Material = "Fabric" },
+            Molding = { Color = { 255, 40, 60 }, Material = "Neon" },
+            Pillars = { Color = { 28, 22, 24 },  Material = "Metal" },
+            Stairs  = { Color = { 20, 14, 16 },  Material = "Slate" },
+        },
+        furniture = {
+            accent = { Color = { 235, 64, 64 }, Material = "SmoothPlastic" },
+            dark   = { Color = { 20, 20, 24 },  Material = "Metal" },
+            soft   = { Color = { 60, 62, 70 },  Material = "Fabric" },
+        },
+        cycle = { { 255, 90, 90 }, { 255, 40, 60 }, { 255, 140, 50 }, { 230, 100, 200 } },
+    },
+
+    ["Ice Lab"] = {
+        sections = {
+            Walls   = { Color = { 232, 240, 246 }, Material = "SmoothPlastic" },
+            Floor   = { Color = { 210, 222, 232 }, Material = "Marble" },
+            Ceiling = { Color = { 246, 250, 252 }, Material = "SmoothPlastic" },
+            Molding = { Color = { 60, 210, 230 },  Material = "Neon" },
+            Glass   = { Color = { 150, 220, 255 }, Material = "Glass" },
+            Door    = { Color = { 190, 204, 216 }, Material = "Metal" },
+            Lights  = { Color = { 200, 240, 255 } },
+            Sign    = { Color = { 236, 244, 250 }, Material = "SmoothPlastic", Font = "Michroma",
+                        TextColor3 = { 20, 40, 60 }, TextStrokeColor3 = { 60, 210, 230 }, TextStrokeThickness = 0.5 },
+            Likes   = { Color = { 60, 210, 230 }, Material = "Neon", Font = "GothamBlack", ImageColor3 = { 255, 255, 255 },
+                        TextColor3 = { 255, 255, 255 }, TextStrokeColor3 = { 0, 70, 90 }, TextStrokeThickness = 1 },
+            Info    = { Font = "Michroma", TextColor3 = { 20, 40, 60 }, TextStrokeColor3 = { 200, 240, 255 }, TextStrokeThickness = 0 },
+        },
+        products = {
+            Games    = { Accent = "Blue", Glow = "Soft" },
+            Groups   = { Accent = "White", Glow = "Soft" },
+            Models   = { Float = "On", IconSize = "Large", Glow = "Soft", GlowColor = "Blue" },
+            Clothing = { Spin = "Always", SpinSpeed = "Slow" },
+        },
+        basement = {
+            Floor   = { Color = { 210, 222, 232 }, Material = "Marble" },
+            Walls   = { Color = { 232, 240, 246 }, Material = "SmoothPlastic" },
+            Ceiling = { Color = { 246, 250, 252 }, Material = "SmoothPlastic" },
+            Carpet  = { Color = { 60, 160, 220 },  Material = "Fabric" },
+            Molding = { Color = { 60, 210, 230 },  Material = "Neon" },
+            Pillars = { Color = { 190, 204, 216 }, Material = "Metal" },
+            Stairs  = { Color = { 220, 230, 238 }, Material = "Marble" },
+        },
+        furniture = {
+            accent = { Color = { 60, 210, 210 }, Material = "SmoothPlastic" },
+            dark   = { Color = { 200, 200, 205 }, Material = "Metal" },
+            soft   = { Color = { 255, 255, 255 }, Material = "Fabric" },
+        },
+        cycle = { { 200, 240, 255 }, { 60, 210, 230 }, { 60, 130, 240 }, { 255, 255, 255 } },
+    },
+
+    ["Gold Lounge"] = {
+        sections = {
+            Walls   = { Color = { 26, 22, 18 },   Material = "WoodPlanks" },
+            Floor   = { Color = { 18, 15, 12 },   Material = "Marble" },
+            Ceiling = { Color = { 14, 12, 10 },   Material = "SmoothPlastic" },
+            Molding = { Color = { 255, 196, 70 }, Material = "Neon" },
+            Glass   = { Color = { 255, 200, 110 }, Material = "Glass" },
+            Door    = { Color = { 60, 44, 30 },   Material = "Wood" },
+            Lights  = { Color = { 255, 214, 150 } },
+            Sign    = { Color = { 20, 17, 14 }, Material = "Marble", Font = "Oswald",
+                        TextColor3 = { 255, 222, 150 }, TextStrokeColor3 = { 120, 80, 10 }, TextStrokeThickness = 0.5 },
+            Likes   = { Color = { 255, 196, 70 }, Material = "Neon", Font = "Oswald", ImageColor3 = { 255, 255, 255 },
+                        TextColor3 = { 30, 20, 5 }, TextStrokeColor3 = { 255, 240, 200 }, TextStrokeThickness = 0 },
+            Info    = { Font = "Oswald", TextColor3 = { 255, 234, 190 }, TextStrokeColor3 = { 60, 40, 10 }, TextStrokeThickness = 0.5 },
+        },
+        products = {
+            Games    = { Accent = "Gold", Glow = "Soft" },
+            Groups   = { Accent = "Gold", Glow = "Soft" },
+            Models   = { Float = "On", IconSize = "Large", Glow = "Soft", GlowColor = "Gold" },
+            Clothing = { Spin = "OnEnter", SpinSpeed = "Slow" },
+        },
+        basement = {
+            Floor   = { Color = { 18, 15, 12 },   Material = "WoodPlanks" },
+            Walls   = { Color = { 30, 24, 18 },   Material = "Brick" },
+            Ceiling = { Color = { 14, 12, 10 },   Material = "SmoothPlastic" },
+            Carpet  = { Color = { 120, 30, 30 },  Material = "Fabric" },
+            Molding = { Color = { 255, 196, 70 }, Material = "Neon" },
+            Pillars = { Color = { 60, 44, 30 },   Material = "Wood" },
+            Stairs  = { Color = { 26, 22, 18 },   Material = "Marble" },
+        },
+        furniture = {
+            accent = { Color = { 255, 214, 60 }, Material = "SmoothPlastic" },
+            dark   = { Color = { 20, 20, 24 },   Material = "Marble" },
+            soft   = { Color = { 150, 95, 60 },  Material = "Fabric" },
+        },
+        cycle = { { 255, 214, 150 }, { 255, 196, 70 }, { 255, 140, 50 }, { 255, 240, 200 } },
+    },
+}
+local THEME_NAMES = { "Midnight Neon", "Crimson Club", "Ice Lab", "Gold Lounge" }
+if not THEMES[cfg.theme] then cfg.theme = THEME_NAMES[1] end
+
+--==================================================================
+-- furniture layout (gallery floor, local studs from the room's spawn)
+--   style: which furniture style from the theme gets applied
+--   r: quarter turns
+--==================================================================
+local LAYOUT = {
+    -- centerpiece wall
+    { "Developer Statue", 0, -86, 2, "accent" },
+    { "Video Screen", -13, -96, 2, "dark" },
+    { "Video Screen", 0, -97, 2, "dark" },
+    { "Video Screen", 13, -96, 2, "dark" },
+    { "House Plant", -8, -86, 0 },
+    { "House Plant", 8, -86, 0 },
+    { "Arcade Machine", -22, -86, 1, "accent" },
+    { "Booth", 22, -86, 3, "accent" },
+    -- booths down the sides
+    { "Booth", -21, -64, 1, "accent" },
+    { "Booth", 21, -64, 3, "accent" },
+    -- two lounges
+    { "Business Double", -18, -40, 0, "dark" },
+    { "Comfy", -18, -32, 2, "soft" },
+    { "Comfy", -18, -48, 0, "soft" },
+    { "Business Double", 18, -40, 0, "dark" },
+    { "Comfy", 18, -32, 2, "soft" },
+    { "Comfy", 18, -48, 0, "soft" },
+    -- the aisle
+    { "Store Plant", -7, -74, 0 },
+    { "Store Plant", 7, -74, 0 },
+    { "Store Plant", -7, -52, 0 },
+    { "Store Plant", 7, -52, 0 },
+    { "Store Plant", -7, -30, 0 },
+    { "Store Plant", 7, -30, 0 },
+    -- corners
+    { "Modern Plant", -24, -97, 0 },
+    { "Modern Plant", 24, -97, 0 },
+    { "Modern Plant", -24, -17, 0 },
+    { "Modern Plant", 24, -17, 0 },
+    -- entrance
+    { "Gumball Machine", -12, -18, 2, "accent" },
+    { "Gumball Machine", 12, -18, 2, "accent" },
+    { "Teleport Pad", 0, -22, 0, "accent" },
+}
+
+--==================================================================
+-- music: tracks from the game's own gallery library (SoundService.Music.Gallery)
+--==================================================================
+local SONGS = {
+    { "Future Bass Place", "1847869420" },
+    { "Stealth Mode", "9038803910" },
+    { "Swag", "1837113732" },
+    { "Up All Night", "1842877799" },
+    { "Tense Trap Music", "1836131355" },
+}
+
+--==================================================================
+-- helpers
+--==================================================================
+local SEND_GAP = 0.28
+
+local function rgb(t) return { R = t[1], G = t[2], B = t[3] } end
+
+local function toValue(v)
+    if type(v) == "table" and #v == 3 then return rgb(v) end
+    return v
+end
+
+local function send(payload)
+    if not CustomizeEvent then return false end
+    local ok = pcall(function() CustomizeEvent:FireServer(payload) end)
+    task.wait(SEND_GAP)
+    return ok
+end
+
+local function myRoom()
+    local rooms = workspace:FindFirstChild("Rooms")
+    if not rooms then return nil end
+    for _, r in ipairs(rooms:GetChildren()) do
+        if r:GetAttribute("Owner") == lp.UserId then return r end
+    end
+    return nil
+end
+
+local function getCustomization()
+    local ok, c = pcall(function() return CustomizeMenu:GetCustomization() end)
+    if ok and type(c) == "table" then return c end
+    return nil
+end
+
+local function deepCopy(t)
+    if type(t) ~= "table" then return t end
+    local o = {}
+    for k, v in pairs(t) do o[k] = deepCopy(v) end
+    return o
+end
+
+--==================================================================
+-- backup / restore of the look before we change it
+--==================================================================
+local SIMPLE_SECTIONS = { "Walls", "Floor", "Ceiling", "Molding", "Glass", "Door", "Lights", "Sign", "Likes", "Info" }
+local BASEMENT_PARTS = { "Floor", "Walls", "Ceiling", "Carpet", "Molding", "Pillars", "Stairs" }
+
+local function takeSnapshot()
+    local c = getCustomization()
+    if not c then return nil end
+    local snap = { sections = {}, basement = {}, products = {} }
+    for _, s in ipairs(SIMPLE_SECTIONS) do
+        if type(c[s]) == "table" then snap.sections[s] = deepCopy(c[s]) end
+    end
+    if type(c.Basement) == "table" then
+        for _, p in ipairs(BASEMENT_PARTS) do
+            if type(c.Basement[p]) == "table" then snap.basement[p] = deepCopy(c.Basement[p]) end
+        end
+    end
+    local ok, ps = pcall(function() return CustomizeMenu:GetProductStyles() end)
+    if ok and type(ps) == "table" then snap.products = deepCopy(ps) end
+    return snap
+end
+
+local function saveSnapshot(snap)
+    env.VeltrixDevHubBackup = snap
+    if canFile and snap then
+        pcall(function()
+            if makefolder and isfolder and not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+            writefile(SNAPSHOT_FILE, HttpService:JSONEncode(snap))
+        end)
+    end
+end
+
+local function loadSnapshot()
+    if env.VeltrixDevHubBackup then return env.VeltrixDevHubBackup end
+    if canFile then
+        local ok, data = pcall(function()
+            if isfile(SNAPSHOT_FILE) then return HttpService:JSONDecode(readfile(SNAPSHOT_FILE)) end
+        end)
+        if ok and type(data) == "table" then return data end
+    end
+    return nil
+end
+
+-- values in a snapshot are already in the game's own shape ({R,G,B}, strings, numbers)
+local function sendSection(section, props)
+    for prop, value in pairs(props) do
+        if not alive then return end
+        local v = value
+        if type(value) == "table" and value.R == nil then v = toValue(value) end
+        send({ Section = section, Property = prop, Value = v })
+    end
+end
+
+local function sendBasementPart(part, props)
+    for prop, value in pairs(props) do
+        if not alive then return end
+        local v = value
+        if type(value) == "table" and value.R == nil then v = toValue(value) end
+        send({ Section = "Basement", Type = part, Property = prop, Value = v })
+    end
+end
+
+local function sendProducts(products)
+    for ptype, props in pairs(products) do
+        for prop, value in pairs(props) do
+            if not alive then return end
+            local v = value
+            if type(value) == "table" and value.R == nil then v = toValue(value) end
+            send({ Section = "Products", Type = ptype, Property = prop, Value = v })
+        end
+    end
+end
+
+--==================================================================
+-- apply a theme
+--==================================================================
+local busy = false
+local status = "Ready"
+local statusPara
+
+local function setStatus(s)
+    status = s
+    if statusPara then pcall(function() statusPara:SetDesc(s) end) end
+end
+
+local function applyTheme(theme)
+    local t = THEMES[theme]
+    if not t then return end
+    for _, s in ipairs(SIMPLE_SECTIONS) do
+        if not alive then return end
+        local props = t.sections[s]
+        if props then
+            setStatus("Styling " .. s .. "...")
+            local p = deepCopy(props)
+            if s == "Sign" then p.NameType = cfg.nameType end
+            sendSection(s, p)
+        end
+    end
+    if cfg.doProducts and t.products then
+        setStatus("Styling product displays...")
+        sendProducts(t.products)
+    end
+    if cfg.doBasement and t.basement then
+        for _, part in ipairs(BASEMENT_PARTS) do
+            if not alive then return end
+            if t.basement[part] then
+                setStatus("Basement: " .. part .. "...")
+                sendBasementPart(part, t.basement[part])
+            end
+        end
+    end
+end
+
+--==================================================================
+-- furniture
+--==================================================================
+local function pieceCount(room, name)
+    local n = 0
+    local folder = room:FindFirstChild("Furniture")
+    if not folder then return 0 end
+    for _, c in ipairs(folder:GetChildren()) do
+        if not name or c:GetAttribute("Piece") == name then n += 1 end
+    end
+    return n
+end
+
+local function findPiece(room, name, x, z)
+    local folder = room:FindFirstChild("Furniture")
+    if not folder then return nil end
+    for _, c in ipairs(folder:GetChildren()) do
+        if c:GetAttribute("Piece") == name
+            and math.abs((c:GetAttribute("X") or 1e9) - x) < 0.01
+            and math.abs((c:GetAttribute("Z") or 1e9) - z) < 0.01 then
+            return c
+        end
+    end
+    return nil
+end
+
+local infoCache = {}
+local function pieceInfo(name)
+    if infoCache[name] then return infoCache[name] end
+    local ok, info = pcall(function()
+        local tpl = Furniture:GetTemplate(name)
+        if not tpl then return nil end
+        return Furniture:GetInfo(Furniture:Wrap(tpl))
+    end)
+    if ok and info then infoCache[name] = info end
+    return ok and info or nil
+end
+
+-- the planned spot, or the nearest free one within 6 studs
+local function findSpot(room, info, x, z, r)
+    local ok = pcall(function() end)
+    local function free(px, pz)
+        local good = false
+        pcall(function() good = Furniture:Check(room, info, px, pz, r, nil, 0, nil) == true end)
+        return good
+    end
+    if free(x, z) then return x, z end
+    for radius = 1, 6 do
+        for dx = -radius, radius do
+            for dz = -radius, radius do
+                if math.max(math.abs(dx), math.abs(dz)) == radius and free(x + dx, z + dz) then
+                    return x + dx, z + dz
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function clearFurniture(room)
+    if pieceCount(room) == 0 then return end
+    setStatus("Clearing old furniture...")
+    send({ Section = "Furniture", Action = "Reset", Zone = "Gallery" })
+    local t0 = os.clock()
+    while alive and pieceCount(room) > 0 and os.clock() - t0 < 6 do task.wait(0.2) end
+end
+
+local function styleFurniture(model, style)
+    local id = model and model:GetAttribute("Id")
+    if not id or not style then return end
+    send({ Section = "Furniture", Action = "Style", Id = id, Color = { style.Color[1], style.Color[2], style.Color[3] }, Material = style.Material })
+end
+
+local function buildFurniture(theme)
+    local room = myRoom()
+    if not room then notify("Claim a gallery first") return 0 end
+    local t = THEMES[theme]
+    if cfg.clearFirst then clearFurniture(room) end
+
+    local maxPieces = 40
+    pcall(function() maxPieces = Furniture:GetMaxPieces(lp) or 40 end)
+
+    local placed = 0
+    for i, item in ipairs(LAYOUT) do
+        if not alive then break end
+        local name, x, z, r, styleKey = item[1], item[2], item[3], item[4], item[5]
+        if pieceCount(room) >= maxPieces then notify("Furniture limit reached") break end
+
+        local info = pieceInfo(name)
+        local tpl = Furniture:GetTemplate(name)
+        local max = tpl and tpl:GetAttribute("Max")
+        if info and not (max and pieceCount(room, name) >= max) then
+            local px, pz = findSpot(room, info, x, z, r)
+            if px then
+                setStatus(("Placing %s (%d/%d)..."):format(name, i, #LAYOUT))
+                send({ Section = "Furniture", Action = "Place", Name = name, X = px, Z = pz, R = r, T = 0 })
+                -- wait for the server to add it before checking the next spot
+                local model
+                local t0 = os.clock()
+                repeat
+                    task.wait(0.15)
+                    model = findPiece(room, name, px, pz)
+                until model or not alive or os.clock() - t0 > 3
+                if model then
+                    placed += 1
+                    if styleKey and t and t.furniture and t.furniture[styleKey] then
+                        styleFurniture(model, t.furniture[styleKey])
+                    end
+                end
+                task.wait(0.35)
+            end
+        end
+    end
+    return placed
+end
+
+--==================================================================
+-- music
+--==================================================================
+local PlaylistMenu, PlayerController
+pcall(function() PlaylistMenu = require(ReplicatedStorage.Client.Systems.Player.GUI.GUI.Menus.Playlist) end)
+pcall(function() PlayerController = require(ReplicatedStorage.Shared.Services.PlayerController) end)
+
+local function currentPlaylist(room)
+    local ids = {}
+    local raw = room and room:GetAttribute("MusicPlaylist")
+    if type(raw) == "string" then
+        local ok, list = pcall(function() return HttpService:JSONDecode(raw) end)
+        if ok and type(list) == "table" then
+            for _, id in ipairs(list) do ids[tostring(id)] = true end
+        end
+    end
+    return ids
+end
+
+local function addMusic()
+    if not (PlaylistMenu and PlaylistMenu.Functions and PlaylistMenu.Events) then
+        notify("Couldn't find the playlist - the game may have updated")
+        return 0
+    end
+    local room = myRoom()
+    if not room then notify("Claim a gallery first") return 0 end
+    local gallery = room
+    pcall(function() gallery = PlayerController:GetGallery(lp) or room end)
+    local have = currentPlaylist(room)
+    local added = 0
+    for _, song in ipairs(SONGS) do
+        if not alive then break end
+        local name, id = song[1], song[2]
+        if not have[id] then
+            setStatus("Adding song: " .. name .. "...")
+            local ok, msg, assetId = pcall(function() return PlaylistMenu.Functions.RequestMusic:InvokeServer(id) end)
+            if ok and assetId then
+                pcall(function() PlaylistMenu.Events.UploadProduct:FireServer({ Type = "Music", Id = assetId, Room = gallery }) end)
+                added += 1
+            elseif ok and msg then
+                notify(name .. ": " .. tostring(msg))
+            end
+            task.wait(1.2)
+        end
+    end
+    return added
+end
+
+--==================================================================
+-- main actions
+--==================================================================
+local function ensureBackup()
+    if not loadSnapshot() then
+        local snap = takeSnapshot()
+        if snap then saveSnapshot(snap) end
+    end
+end
+
+local function autoBuild()
+    if busy then notify("Already building...") return end
+    if not myRoom() then notify("Claim a gallery first") return end
+    busy = true
+    ensureBackup()
+    notify("Building " .. cfg.theme .. "...")
+    applyTheme(cfg.theme)
+    local placed = 0
+    if cfg.buildFurniture and alive then placed = buildFurniture(cfg.theme) end
+    if cfg.doMusic and alive then addMusic() end
+    busy = false
+    setStatus(("Done: %s, %d furniture pieces"):format(cfg.theme, placed))
+    notify(("Built %s with %d pieces of furniture"):format(cfg.theme, placed))
+end
+
+local function styleOnly()
+    if busy then return end
+    if not myRoom() then notify("Claim a gallery first") return end
+    busy = true
+    ensureBackup()
+    applyTheme(cfg.theme)
+    busy = false
+    setStatus("Done: styled " .. cfg.theme)
+    notify("Styled " .. cfg.theme)
+end
+
+local function furnitureOnly()
+    if busy then return end
+    busy = true
+    local placed = buildFurniture(cfg.theme)
+    busy = false
+    setStatus(("Done: %d furniture pieces"):format(placed))
+    notify(("Placed %d pieces of furniture"):format(placed))
+end
+
+local function restoreLook()
+    if busy then return end
+    local snap = loadSnapshot()
+    if not snap then notify("No backup saved yet") return end
+    busy = true
+    notify("Putting your old look back...")
+    for _, s in ipairs(SIMPLE_SECTIONS) do
+        if snap.sections and snap.sections[s] then setStatus("Restoring " .. s .. "..."); sendSection(s, snap.sections[s]) end
+    end
+    if snap.products then sendProducts(snap.products) end
+    for _, p in ipairs(BASEMENT_PARTS) do
+        if snap.basement and snap.basement[p] then sendBasementPart(p, snap.basement[p]) end
+    end
+    busy = false
+    setStatus("Restored your old look")
+    notify("Restored your old look")
+end
+
+local function clearAllFurniture()
+    local room = myRoom()
+    if not room then notify("Claim a gallery first") return end
+    clearFurniture(room)
+    setStatus("Furniture cleared")
+end
+
+-- live light show: lights + trim step through the theme's palette
+task.spawn(function()
+    local i = 0
+    while alive do
+        if cfg.lightShow and not busy and myRoom() then
+            local cycle = (THEMES[cfg.theme] or THEMES[THEME_NAMES[1]]).cycle
+            i = i % #cycle + 1
+            local c = cycle[i]
+            pcall(function() CustomizeEvent:FireServer({ Section = "Lights", Property = "Color", Value = rgb(c) }) end)
+            task.wait(0.15)
+            pcall(function() CustomizeEvent:FireServer({ Section = "Molding", Property = "Color", Value = rgb(c) }) end)
+            task.wait(math.max(cfg.showSpeed, 1))
+        else
+            task.wait(0.5)
+        end
+    end
+end)
+
+--==================================================================
+-- UI (WindUI)
+--==================================================================
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+WindUIRef = WindUI
+
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix Hub",
+    Author = "Developer Hub | by ZVLQRXS",
+    Icon = "hammer",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(560, 420),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 170,
+    ToggleKey = Enum.KeyCode.RightShift,
+    User = { Enabled = false },
+    OpenButton = {
+        Title = "Veltrix",
+        Enabled = true,
+        Draggable = true,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+    },
+})
+Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+
+local function Toggle(tab, title, desc, flag, cb)
+    return tab:Toggle({
+        Title = title, Desc = desc, Value = cfg[flag],
+        Callback = function(v) cfg[flag] = v; saveConfig(); if cb then cb(v) end end,
+    })
+end
+local function Button(tab, title, desc, icon, cb)
+    return tab:Button({ Title = title, Desc = desc, Icon = icon, Callback = function() task.spawn(cb) end })
+end
+
+-- Build
+local TBuild = Window:Tab({ Title = "Build", Icon = "hammer" })
+statusPara = TBuild:Paragraph({ Title = "Status", Desc = status })
+TBuild:Dropdown({
+    Title = "Theme",
+    Desc = "The look your gallery gets.",
+    Values = THEME_NAMES,
+    Value = cfg.theme,
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        if THEMES[v] then cfg.theme = v; saveConfig() end
+    end,
+})
+Button(TBuild, "Auto Build", "Styles the whole gallery and fills it with furniture.", "sparkles", autoBuild)
+Button(TBuild, "Style Only", "Colors and materials, no furniture.", "palette", styleOnly)
+Button(TBuild, "Furniture Only", "Places the furniture layout.", "armchair", furnitureOnly)
+TBuild:Section({ Title = "Options" })
+Toggle(TBuild, "Place Furniture", "Auto Build also places furniture.", "buildFurniture")
+Toggle(TBuild, "Clear Furniture First", "Removes your old furniture before building.", "clearFirst")
+Toggle(TBuild, "Basement", "Restyle the basement too.", "doBasement")
+Toggle(TBuild, "Product Displays", "Glowing games and groups, floating models, spinning clothing.", "doProducts")
+
+-- Lights
+local TLights = Window:Tab({ Title = "Lights", Icon = "lightbulb" })
+Toggle(TLights, "Light Show", "Lights and glowing trim cycle through the theme's colors. Everyone sees it.", "lightShow")
+TLights:Slider({
+    Title = "Show Speed",
+    Desc = "Seconds between color changes.",
+    Step = 1,
+    Value = { Min = 1, Max = 10, Default = cfg.showSpeed },
+    Callback = function(v) v = tonumber(v); if v then cfg.showSpeed = v; saveConfig() end end,
+})
+
+-- Music
+local TMusic = Window:Tab({ Title = "Music", Icon = "music" })
+local songList = {}
+for _, sng in ipairs(SONGS) do table.insert(songList, sng[1]) end
+TMusic:Paragraph({ Title = "Songs", Desc = table.concat(songList, "\n") })
+Toggle(TMusic, "Add With Auto Build", "Auto Build also adds these songs to your gallery playlist.", "doMusic")
+Button(TMusic, "Add Songs Now", "Adds any of these songs your playlist doesn't have yet.", "plus", function()
+    if busy then return end
+    busy = true
+    local n = addMusic()
+    busy = false
+    setStatus(("Added %d songs"):format(n))
+    notify(("Added %d songs to your playlist"):format(n))
+end)
+
+-- Name
+local TName = Window:Tab({ Title = "Name Sign", Icon = "type" })
+TName:Dropdown({
+    Title = "Show On Sign",
+    Desc = "Which name your sign shows.",
+    Values = { "DisplayName", "Username" },
+    Value = cfg.nameType,
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        if v == "DisplayName" or v == "Username" then
+            cfg.nameType = v; saveConfig()
+            task.spawn(send, { Section = "Sign", Property = "NameType", Value = v })
+        end
+    end,
+})
+
+-- Restore
+local TBackup = Window:Tab({ Title = "Restore", Icon = "rotate-ccw" })
+TBackup:Paragraph({ Title = "Backup", Desc = "Your look is saved the first time you build, so you can always go back." })
+Button(TBackup, "Restore Old Look", "Puts your colors and materials back to how they were before.", "undo-2", restoreLook)
+Button(TBackup, "Clear Furniture", "Removes every piece of furniture in your gallery.", "trash-2", clearAllFurniture)
+Button(TBackup, "Save Current Look", "Overwrites the backup with how your gallery looks right now.", "save", function()
+    local snap = takeSnapshot()
+    if snap then saveSnapshot(snap); notify("Saved your current look") else notify("Couldn't read your gallery") end
+end)
+
+-- Misc
+local TMisc = Window:Tab({ Title = "Misc", Icon = "settings-2" })
+Button(TMisc, "Join Discord", DISCORD_INVITE, "message-circle", function()
+    if setclipboard then pcall(setclipboard, DISCORD_INVITE); notify("Discord invite link copied!") else notify(DISCORD_INVITE) end
+end)
+Button(TMisc, "Unload", "Turns everything off and closes Veltrix.", "power", function()
+    if env.VeltrixDevHub then env.VeltrixDevHub.Destroy() end
+end)
+
+pcall(function() Window:SelectTab(1) end)
+
+env.VeltrixDevHub = {
+    cfg = cfg,
+    autoBuild = autoBuild,
+    status = function() return status end,
+    Destroy = function()
+        alive = false
+        cfg.lightShow = false
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        pcall(function() Window:Destroy() end)
+        env.VeltrixDevHub = nil
+    end,
+}
+
+if not CustomizeEvent then notify("Couldn't find the Customize remote - the game may have updated") end
+notify("Veltrix Developer Hub loaded - pick a theme and hit Auto Build")
