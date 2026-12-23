@@ -43,7 +43,16 @@ local CoinsStarted = Gameplay:WaitForChild("CoinsStarted")
 local alive = true
 local conns = {}
 local function connect(sig, fn)
-    local c = sig:Connect(fn)
+    local c
+    c = sig:Connect(function(...)
+        -- after a rejoin the old copy's player is gone: shut it down quietly instead of erroring every frame
+        if not lp or not lp.Parent then
+            alive = false
+            for _, x in ipairs(conns) do pcall(function() x:Disconnect() end) end
+            return
+        end
+        return fn(...)
+    end)
     table.insert(conns, c)
     return c
 end
