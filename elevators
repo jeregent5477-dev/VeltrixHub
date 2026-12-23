@@ -16,6 +16,7 @@
     - Music tab: all 17 of the game's songs, or paste any Roblox audio ID
     - Door style, frame style, button style and screen font pickers
     - Light Show: lights, buttons and screen text cycle colors live
+    - Voltage theme: solid, no glass - blue marble, yellow and green neon, snap-open doors
     - Biggest elevator: expands to the game's max size (23 x 20 x 20)
     - Faster ride: lift speed up to the server's cap of 17 (default is 10)
     - Reset button puts the game's default elevator back
@@ -66,6 +67,12 @@ local cfg = {
     doSounds = true,
     doorType = 0, -- 0 = leave the door style alone
     expand = true,
+    fastDoors = true,
+    doorSpeed = 1,    -- DoorSpeed stat, the game's slider runs 1..5 (default 2)
+    doorClose = 3,    -- seconds the doors stay open (game default 10)
+    voice = 4,        -- announcer: 1 Karen (UK), 3 Luke (UK), 2 Pauline (US), 4 Michael (US), 0 = off
+    autoSave = true,  -- save the finished elevator to the game's Saves page
+    saveId = nil,     -- the save slot this script made, overwritten on later builds
     liftSpeed = 17, -- the server caps this at 17 (default 10)
     lightShow = false,
     showSpeed = 3,
@@ -152,7 +159,24 @@ end
 --==================================================================
 local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
 
+local MARBLE, METAL_PANEL, METAL = 23, 14, 32
+
 local THEMES = {
+    Voltage = {
+        -- solid, no glass: deep blue marble, yellow and green neon, black chrome doors
+        solid = true,
+        wallTexture = MARBLE, doorTexture = METAL_PANEL, ceilingTexture = NEON, floorTexture = MARBLE,
+        colours = {
+            Doors = rgb(18, 18, 26), Frame = rgb(40, 255, 90), Shaft = rgb(8, 10, 30),
+            Ceiling = rgb(255, 240, 30), Floor = rgb(10, 18, 70), Light = rgb(255, 245, 120),
+            ButtonLight = rgb(40, 255, 90), Font = rgb(255, 240, 30), Screen_BG = rgb(2, 4, 14),
+        },
+        walls = rgb(20, 40, 150), trim = rgb(40, 255, 90), accent = rgb(255, 240, 30),
+        trimTexture = NEON,
+        sounds = { MUSIC = 115, PING = 11, DOOROPEN = 5002, MOTOR = 307, BUTTON = 405, FLOORPASS = 505, DOORLOCK = 8004 },
+        buttons = 2, font = 2,
+        cycle = { rgb(255, 240, 30), rgb(40, 255, 90), rgb(40, 120, 255), rgb(255, 255, 255) },
+    },
     Crystal = {
         colours = {
             Doors = rgb(200, 235, 255), Frame = rgb(230, 245, 255), Shaft = rgb(140, 185, 220),
@@ -202,8 +226,9 @@ local THEMES = {
         cycle = { rgb(255, 110, 230), rgb(0, 255, 240), rgb(140, 90, 255), rgb(255, 230, 80) },
     },
 }
-local THEME_NAMES = { "Crystal", "Midnight", "Gold", "Neon" }
-if not THEMES[cfg.theme] then cfg.theme = "Crystal" end
+local THEME_NAMES = { "Voltage", "Crystal", "Midnight", "Gold", "Neon" }
+if not THEMES[cfg.theme] then cfg.theme = "Voltage" end
+if not cfg.voltageSeen then cfg.theme = "Voltage"; cfg.voltageSeen = true end
 
 local TRIM_PARTS = { Curb = true, ["Window Frame"] = true, ["Upper Panels"] = false }
 
@@ -306,24 +331,54 @@ local function applyTheme(t, withSounds)
         tally(setSpeed(cfg.liftSpeed) ~= nil)
     end
 
-    setStatus("Glass walls...")
-    tally(call("ChangeWalls", WINDOWS_WALL))
-    task.wait(0.4)
-
-    for _, part in ipairs(wallParts(WINDOWS_WALL)) do
-        if not alive then return end
-        local tex = TRIM_PARTS[part] and t.trimTexture or GLASS
-        if part ~= "Glass" then tally(call("ChangeTexture", "Wall" .. part, tex)) end
-        local col = part == "Glass" and t.pane or (TRIM_PARTS[part] and t.trim or t.walls)
-        tally(call("ChangeColour", col, part, true))
+    if cfg.fastDoors then
+        setStatus("Fast doors...")
+        tally(call("ChangeStat", {}, "DoorSpeed", cfg.doorSpeed))
+        tally(call("ChangeStat", {}, "DoorEaseStyle", "Exponential"))
+        tally(call("ChangeStat", {}, "DoorEaseDir", "Out"))
+        tally(call("ChangeStat", {}, "DoorCloseTime", cfg.doorClose))
     end
 
-    setStatus("Glass doors, frame, ceiling...")
-    tally(call("ChangeTexture", "DoorTexture", GLASS))
-    tally(call("ChangeTexture", "FrameTexture", t.trimTexture))
-    tally(call("ChangeTexture", "CeilingTexture", GLASS))
-    if cfg.glassFloor then tally(call("ChangeTexture", "FloorTexture", GLASS)) end
-    if cfg.glassShaft then tally(call("ChangeTexture", "ShaftTexture", GLASS)) end
+    if t.solid then
+        -- no glass: the default wall style, main panels in the wall texture, the rest neon
+        setStatus("Walls...")
+        tally(call("ChangeWalls", 1))
+        task.wait(0.4)
+        local parts = wallParts(1)
+        for i, part in ipairs(parts) do
+            if not alive then return end
+            local main = i == 1 or part:find("Background") or part:find("Lower")
+            local tex = main and t.wallTexture or t.trimTexture
+            local col = main and t.walls or ((i % 2 == 0) and t.accent or t.trim)
+            tally(call("ChangeTexture", "Wall" .. part, tex))
+            tally(call("ChangeColour", col, part, true))
+        end
+        setStatus("Doors, frame, ceiling, floor...")
+        tally(call("ChangeTexture", "DoorTexture", t.doorTexture))
+        tally(call("ChangeTexture", "FrameTexture", t.trimTexture))
+        tally(call("ChangeTexture", "CeilingTexture", t.ceilingTexture))
+        tally(call("ChangeTexture", "FloorTexture", t.floorTexture))
+        tally(call("ChangeTexture", "ShaftTexture", t.wallTexture))
+    else
+        setStatus("Glass walls...")
+        tally(call("ChangeWalls", WINDOWS_WALL))
+        task.wait(0.4)
+
+        for _, part in ipairs(wallParts(WINDOWS_WALL)) do
+            if not alive then return end
+            local tex = TRIM_PARTS[part] and t.trimTexture or GLASS
+            if part ~= "Glass" then tally(call("ChangeTexture", "Wall" .. part, tex)) end
+            local col = part == "Glass" and t.pane or (TRIM_PARTS[part] and t.trim or t.walls)
+            tally(call("ChangeColour", col, part, true))
+        end
+
+        setStatus("Glass doors, frame, ceiling...")
+        tally(call("ChangeTexture", "DoorTexture", GLASS))
+        tally(call("ChangeTexture", "FrameTexture", t.trimTexture))
+        tally(call("ChangeTexture", "CeilingTexture", GLASS))
+        if cfg.glassFloor then tally(call("ChangeTexture", "FloorTexture", GLASS)) end
+        if cfg.glassShaft then tally(call("ChangeTexture", "ShaftTexture", GLASS)) end
+    end
 
     setStatus("Colours, lights, screen...")
     for slot, col in pairs(t.colours) do
@@ -346,6 +401,41 @@ local function applyTheme(t, withSounds)
     return okCount, total
 end
 
+--==================================================================
+-- announcer voice: the game's own Speaker phrases (U = going up, D = going down,
+-- D_O = doors opening, D_C = doors closing), sent the same way as the Announcements page
+--==================================================================
+local VOICE_PHRASES = { U = 1, D = 51, D_O = 151, D_C = 101 }
+local VOICE_NAMES = { [1] = "Karen (UK)", [3] = "Luke (UK)", [2] = "Pauline (US)", [4] = "Michael (US)" }
+
+local function setVoice(voice)
+    local okCount, total = 0, 0
+    for key, phrase in pairs(VOICE_PHRASES) do
+        local value = (voice and voice > 0) and { voice, phrase } or { -1, 0 }
+        total += 1
+        if call("ChangeStat", { "Speaker" }, key, value) then okCount += 1 end
+    end
+    return okCount, total
+end
+
+--==================================================================
+-- saving: the game's own Saves page remotes
+--==================================================================
+local function saveElevator()
+    if not Remotes then return false end
+    if cfg.saveId then
+        local ok, res = pcall(function() return Remotes.OverwriteSave:InvokeServer(cfg.saveId) end)
+        if ok and res then return true, "Overwrote your Veltrix save" end
+    end
+    local ok, a = pcall(function() return Remotes.CreateSave:InvokeServer() end)
+    if not ok or not a then return false, "No free save slot" end
+    local id = type(a) == "number" and a
+        or (type(a) == "table" and ((a.SaveInfo and a.SaveInfo.ID) or a.ID))
+        or nil
+    if id then cfg.saveId = id; saveConfig() end
+    return true, "Saved as a new slot"
+end
+
 local function autoBuild()
     if busy then return end
     busy = true
@@ -357,6 +447,16 @@ local function autoBuild()
     end
     local t = THEMES[cfg.theme]
     local okCount, total = applyTheme(t, cfg.doSounds)
+    if okCount and cfg.voice and cfg.voice > 0 then
+        setStatus("Announcer voice...")
+        local a, b = setVoice(cfg.voice)
+        okCount += a; total += b
+    end
+    if okCount and cfg.autoSave then
+        setStatus("Saving...")
+        local ok, msg = saveElevator()
+        notify(ok and msg or ("Save failed: " .. tostring(msg)))
+    end
     busy = false
     if okCount then
         setStatus(("Done: %s glass, %d/%d changes went through"):format(cfg.theme, okCount, total))
@@ -383,6 +483,11 @@ local function resetDefault()
         for category, id in pairs(d.Sounds) do call("ChangeSound", id, category) end
         setSize(Common.DefaultSize())
         setSpeed(d.LiftSpeed or 10)
+        call("ChangeStat", {}, "DoorSpeed", d.DoorSpeed or 2)
+        call("ChangeStat", {}, "DoorEaseStyle", d.DoorEaseStyle or "Linear")
+        call("ChangeStat", {}, "DoorEaseDir", d.DoorEaseDir or "Out")
+        call("ChangeStat", {}, "DoorCloseTime", d.DoorCloseTime or 10)
+        setVoice(0)
     end)
     busy = false
     setStatus("Back to the default elevator")
@@ -450,8 +555,8 @@ local function pick(v) if type(v) == "table" then return v[1] end return v end
 local TBuild = Window:Tab({ Title = "Build", Icon = "hammer" })
 statusPara = TBuild:Paragraph({ Title = "Status", Desc = status })
 TBuild:Dropdown({
-    Title = "Glass Theme",
-    Desc = "Every theme is see-through glass; this picks the tint, lights and sounds.",
+    Title = "Theme",
+    Desc = "Voltage is solid neon; the rest are see-through glass.",
     Values = THEME_NAMES,
     Value = cfg.theme,
     Callback = function(v)
@@ -474,6 +579,26 @@ Toggle(TBuild, "Glass Floor", "See-through floor too.", "glassFloor")
 Toggle(TBuild, "Glass Shaft", "The shaft walls go glass, so you see the building ride past.", "glassShaft")
 Toggle(TBuild, "Sounds With Build", "Auto Build also sets the theme's music and sounds.", "doSounds")
 Toggle(TBuild, "Max Size", "Auto Build expands the elevator to the biggest size the game allows.", "expand")
+Toggle(TBuild, "Fast Doors", "Auto Build makes the doors snap open fast and close sooner.", "fastDoors")
+Toggle(TBuild, "Save When Done", "Auto Build saves the elevator to the game's Saves page (same slot each time).", "autoSave")
+TBuild:Dropdown({
+    Title = "Announcer Voice",
+    Desc = "Says going up, going down, doors opening and doors closing.",
+    Values = { "Off", "Michael (US)", "Pauline (US)", "Karen (UK)", "Luke (UK)" },
+    Value = cfg.voice and VOICE_NAMES[cfg.voice] or "Off",
+    Callback = function(v)
+        local ids = { ["Michael (US)"] = 4, ["Pauline (US)"] = 2, ["Karen (UK)"] = 1, ["Luke (UK)"] = 3 }
+        cfg.voice = ids[pick(v)] or 0
+        saveConfig()
+        task.spawn(function() setVoice(cfg.voice) end)
+    end,
+})
+Button(TBuild, "Save Elevator", "Save it to the game's Saves page now.", "save", function()
+    task.spawn(function()
+        local ok, msg = saveElevator()
+        notify(ok and msg or ("Save failed: " .. tostring(msg)))
+    end)
+end)
 
 -- Size & Speed
 local TSize = Window:Tab({ Title = "Size & Speed", Icon = "maximize-2" })
@@ -483,6 +608,21 @@ end)
 Button(TSize, "Default Size", "Back to 12 x 11.5 x 12.", "minimize", function()
     if Common and setSize(Common.DefaultSize()) then notify("Elevator back to default size") end
 end)
+TSize:Slider({
+    Title = "Door Speed",
+    Desc = "The game's door slider. 1 to 5, default 2.",
+    Step = 1,
+    Value = { Min = 1, Max = 5, Default = math.clamp(cfg.doorSpeed, 1, 5) },
+    Callback = function(v)
+        v = tonumber(v)
+        if not v then return end
+        cfg.doorSpeed = v
+        saveConfig()
+        task.spawn(function()
+            if call("ChangeStat", {}, "DoorSpeed", v) then notify("Door speed " .. v) end
+        end)
+    end,
+})
 TSize:Slider({
     Title = "Lift Speed",
     Desc = "Default is 10. The server won't go above 17.",
