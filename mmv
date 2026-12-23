@@ -159,7 +159,48 @@ local function getMap()
     end
 end
 
+-- MMV spawns the dropped gun on the server under a name its client code never uses, so watch for it:
+-- anything gun-named that appears during a round, outside characters, the lobby and the weapon displays
+local droppedGun
+local gunMapAt = 0
+local function gunLike(d)
+    local n = d.Name:lower()
+    return n:find("gun") or n:find("revolver") or d:FindFirstChild("IsGun")
+end
+-- a new map arriving starts the "still loading" window (characters and the gun itself don't)
+connect(workspace.ChildAdded, function(c)
+    if c:IsA("Model") and not gunLike(c) and not Players:GetPlayerFromCharacter(c) then gunMapAt = os.clock() end
+end)
+connect(workspace.DescendantAdded, function(d)
+    if not (d:IsA("BasePart") or d:IsA("Model") or d:IsA("Tool")) then return end
+    if not gunLike(d) then return end
+    local map = getMap()
+    if not map then return end
+    -- the map's own decoration (e.g. PoliceStation.Base.Gun) loads in with it: skip the first seconds of a map
+    if os.clock() - gunMapAt < 12 or d:IsDescendantOf(map) and d:FindFirstAncestor("Base") then return end
+    local lobby, displays = workspace:FindFirstChild("Lobby"), workspace:FindFirstChild("WeaponDisplays")
+    if (lobby and d:IsDescendantOf(lobby)) or (displays and d:IsDescendantOf(displays)) then return end
+    local model = d:FindFirstAncestorOfClass("Model")
+    if model and Players:GetPlayerFromCharacter(model) then return end
+    if d:IsA("Tool") and d.Parent and Players:GetPlayerFromCharacter(d.Parent) then return end
+    task.defer(function()
+        if d.Parent then droppedGun = d end
+    end)
+end)
+
 local function findGunDrop()
+    if droppedGun and droppedGun.Parent then
+        local holder = droppedGun:FindFirstAncestorOfClass("Model")
+        if not droppedGun:IsDescendantOf(workspace) or (holder and Players:GetPlayerFromCharacter(holder))
+            or (droppedGun:IsA("Tool") and droppedGun.Parent and Players:GetPlayerFromCharacter(droppedGun.Parent)) then
+            droppedGun = nil -- somebody picked it up
+            return nil
+        end
+        if droppedGun:IsA("BasePart") then return droppedGun end
+        local part = droppedGun:IsA("Model") and droppedGun.PrimaryPart or droppedGun:FindFirstChildWhichIsA("BasePart", true)
+        if part then return part end
+    end
+    droppedGun = nil
     local map = getMap()
     local drop = (map and map:FindFirstChild("GunDrop", true)) or workspace:FindFirstChild("GunDrop", true)
     if drop and drop:IsA("BasePart") then return drop end
@@ -998,6 +1039,16 @@ local function apRelease(msg)
     if Controls then pcall(function() Controls:Enable() end) end
     if msg then notify(msg) end
 end
+local function apWatchDeath(char)
+    local hum = char:WaitForChild("Humanoid", 10)
+    if not hum then return end
+    connect(hum.Died, function()
+        if cfg.autoplay then print("[Veltrix autoplay] died: " .. tostring(ap.trace)) end
+    end)
+end
+if lp.Character then task.spawn(apWatchDeath, lp.Character) end
+connect(lp.CharacterAdded, function(c) task.spawn(apWatchDeath, c) end)
+
 env.VeltrixAutoplayActive = function() return ap.active and ap.mode == "escape" and cfg.apWallhop end
 
 local function apFree(char, origin, dir, len)
@@ -1148,7 +1199,7 @@ local function apGunSafe(hrp, drop, mHrp)
     if not mHrp then return true end
     local mine = (drop.Position - hrp.Position).Magnitude
     local theirs = (drop.Position - mHrp.Position).Magnitude
-    return theirs > mine + 10 and theirs > 22
+    return theirs > 18 or mine + 3 < theirs
 end
 
 local function apWalkPath(char, hrp, hum, goal, replanEvery)
@@ -1277,10 +1328,12 @@ connect(RunService.Heartbeat, function()
 
     -- danger: the Murderer is close, or lining up a throw at you
     local throwingNow = false
-    if mHrp and dist <= 75 and murdererThrowing(m) then
+    if mHrp and dist <= 75 and (murdererThrowing(m) or (dist <= 60 and mChar:FindFirstChild("Knife"))) then
         local head = mChar:FindFirstChild("Head")
         throwingNow = head and hasLineOfSight(head.Position, hrp) or false
     end
+    ap.trace = ("mode=%s dist=%.0f knifeOut=%s exposed=%s coin=%s"):format(tostring(ap.mode), dist,
+        tostring(mChar and mChar:FindFirstChild("Knife") ~= nil), tostring(throwingNow), tostring(ap.coin ~= nil))
     if mHrp and (dist <= cfg.apRange or throwingNow) then
         ap.releaseAt = nil
         if ap.mode ~= "escape" then ap.path = nil end
