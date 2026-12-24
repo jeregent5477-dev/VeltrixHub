@@ -26,6 +26,8 @@
       avenues along every walkway, shops along the boardwalks, garden centrepieces (fountain /
       big bush) in open lawn; stray pieces get moved into the layout, nothing in slide pools;
       uses free pool tiles; once the plot is full it saves up and upgrades for more land
+    - Slide Assist: PERFECT start on the green light, PERFECT on every race circle, boost taps
+      all the way down (you still ride it yourself)
     - Minigames: auto joins every invite, votes Park Run + your park, skips the drive, and
       plays Park Run for you (shortest line, dash on straights, jumps, gets back up)
     - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
@@ -94,11 +96,15 @@ local cfg = {
     keepFilling = true, -- after the plan: keep placing more as money comes in
     fillAt = 1000,      -- start filling once you have this much
     autoJoin = true,    -- join every minigame invite, vote, skip the drive
-    autoPlay = true,    -- play Park Run for you
+    autoPlay = false,   -- play Park Run for you
+    slideAssist = true, -- perfect starts, perfect circles and boost taps on slides
     keepCash = 0,   -- never spend below this
+    smart = true,   -- smart build: spends on whatever earns the most next
     speed = 0.35,   -- seconds between placements
     v2 = false,
     v3 = false,
+    v4 = false,
+    v5 = false,
 }
 
 local function saveConfig()
@@ -122,6 +128,8 @@ end
 
 if not cfg.v2 then cfg.autoBuild = true; cfg.v2 = true; saveConfig() end
 if not cfg.v3 then cfg.autoBuild = true; cfg.v3 = true; saveConfig() end
+if not cfg.v4 then cfg.autoPlay = false; cfg.slideAssist = true; cfg.v4 = true; saveConfig() end
+if not cfg.v5 then cfg.smart = true; cfg.v5 = true; saveConfig() end
 
 --==================================================================
 -- park info
@@ -716,8 +724,154 @@ local function fillStep(plan)
     return any and "wait" or "full"
 end
 
+--==================================================================
+-- smart build: every tick it looks at everything money can go on and picks the best
+--  1. money makers, walkways and pools first (the plan's first tiers)
+--  2. parking lot upgrades: bigger lot = more guests at once = more cash per minute
+--  3. slides, towers, decor
+--  4. once the plot is full: dive tower upgrades, swap old decor for the best unlocked
+--     version, then save for the next park level
+-- it also stops buying small stuff when a big upgrade is close, so it actually saves
+--==================================================================
+local Parking, DiveTower
+pcall(function() Parking = require(ReplicatedStorage.Shared:WaitForChild("Parking", 5)) end)
+pcall(function() DiveTower = require(ReplicatedStorage.Shared:WaitForChild("DiveTowerShape", 5)) end)
+
+local smartSkip = {}
+local smartNote = nil
+
+local function parkingNext()
+    if not (Parking and Remotes:FindFirstChild("UpgradeParking")) then return nil end
+    local ok, lvl = pcall(Parking.level, lp:GetAttribute("ParkingLevel"))
+    if not ok or type(lvl) ~= "number" then return nil end
+    local nxt = Parking.LEVELS and Parking.LEVELS[lvl + 1]
+    if type(nxt) ~= "table" or type(nxt.price) ~= "number" then return nil end
+    return nxt.price, lvl
+end
+
+local function parkNext()
+    if not BuildConfig then return nil end
+    local nxt = BuildConfig.PARK_LEVELS[parkLevel() + 1]
+    return nxt and nxt.price or nil
+end
+
+local function diveUpgrades()
+    local out = {}
+    if not DiveTower then return out end
+    local plot = myPlot()
+    if not plot then return out end
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        if b:GetAttribute("DiveKind") == "Tower" then
+            local lvl = b:GetAttribute("DiveLevel") or 1
+            if lvl < (DiveTower.MAX_LEVEL or 0) then
+                local price = DiveTower.UPGRADE_PRICE and DiveTower.UPGRADE_PRICE[lvl + 1]
+                if type(price) == "number" and not smartSkip[b] then
+                    table.insert(out, { model = b, price = price, lvl = lvl })
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.price < b.price end)
+    return out
+end
+
+-- decor sitting in the park that has a better unlocked version of the same kind
+local function rankIn(cat, name)
+    for i, n in ipairs(SLOT_ITEMS[cat] or {}) do if n == name then return i end end
+    return nil
+end
+local function decorSwaps()
+    local out = {}
+    local plot = myPlot()
+    if not plot then return out end
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        local cat = CATEGORY[b.Name]
+        local have = cat and rankIn(cat, b.Name)
+        local gx, gz = b:GetAttribute("GX"), b:GetAttribute("GZ")
+        if have and gx and (b:GetAttribute("Level") or 0) == 0 and not smartSkip[b] then
+            local best = bestFor(cat)
+            local bestRank = best and rankIn(cat, best)
+            if bestRank and bestRank < have then
+                table.insert(out, { model = b, item = best, x = gx, z = gz, rot = b:GetAttribute("Rot") or 0, price = priceOf(best) })
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.price < b.price end)
+    return out
+end
+
+-- returns "did" (spent something), "save" (holding cash for a big buy) or nil (let the normal builder go)
+local function smartStep(nextStep, plotFull)
+    if not cfg.smart then return nil end
+    local cash = money() - cfg.keepCash
+    local coreLeft = nextStep and nextStep.tier and nextStep.tier <= 3
+
+    -- 1) the core plan always comes first: it's what makes money
+    if coreLeft then return nil end
+
+    -- 2) parking: more guests at once. buy it as soon as it's affordable,
+    --    and stop the small spending once it's within reach so the cash builds up
+    local pPrice, pLvl = parkingNext()
+    if pPrice and not smartSkip.parking then
+        if cash >= pPrice then
+            local ok, msg = inv(Remotes.UpgradeParking)
+            if ok then
+                smartNote = ("Upgraded parking to level %d - more guests at once"):format((pLvl or 0) + 1)
+                notify(smartNote)
+                return "did"
+            elseif not tostring(msg):lower():find("money") then
+                smartSkip.parking = true
+            end
+        elseif cash >= pPrice * 0.6 then
+            smartNote = ("Saving for parking level %d ($%d)"):format((pLvl or 0) + 1, pPrice)
+            return "save"
+        end
+    end
+
+    -- 3) dive tower upgrades: cheap and they make the towers taller
+    for _, d in ipairs(diveUpgrades()) do
+        if cash >= d.price then
+            smartSkip[d.model] = true
+            if inv(Remotes.BuildAction, "upgrade", d.model) then
+                smartSkip[d.model] = nil
+                smartNote = ("Upgraded a dive tower to level %d"):format(d.lvl + 1)
+                return "did"
+            end
+        end
+        break
+    end
+
+    -- 4) a full plot: swap old decor for the best version, then save for the next park level
+    if plotFull then
+        local parkPrice = parkNext()
+        for _, sw in ipairs(decorSwaps()) do
+            -- only when the swap is small next to the cash on hand, so the level-up isn't delayed
+            if cash >= sw.price * 2 and (not parkPrice or cash - sw.price >= parkPrice * 0.25 or cash < parkPrice * 0.5) then
+                smartSkip[sw.model] = true
+                local old = sw.model.Name
+                if inv(Remotes.BuildAction, "delete", sw.model) then
+                    if inv(Remotes.PlaceItem, sw.item, sw.x, sw.z, sw.rot, 0, nil, nil) then
+                        smartNote = ("Swapped %s for %s"):format(old, sw.item)
+                        return "did"
+                    end
+                end
+            end
+            break
+        end
+    end
+
+    -- close to the next park level? stop decorating and let it save
+    local parkPrice = parkNext()
+    if cfg.autoUpgrade and parkPrice and cash >= parkPrice * 0.7 and cash < parkPrice then
+        smartNote = ("Almost at the next park level - saving ($%d / $%d)"):format(math.floor(cash), parkPrice)
+        return "save"
+    end
+    return nil
+end
+
 local building = false
 local lastBeat = os.clock()
+local lastFull = false
 local function buildLoop()
     if building then return end
     building = true
@@ -740,15 +894,33 @@ local function buildLoop()
                 end
             end
 
+            -- smart build gets first pick of the money
+            local smart = smartStep(nextStep, lastFull)
+            if smart == "did" then
+                placed += 1
+                setStatus(("Smart: %s - %d placed"):format(smartNote or "upgraded", placed))
+                task.wait(cfg.speed + 0.5)
+                continue
+            elseif smart == "save" and nextStep == nil then
+                setStatus("Smart: " .. (smartNote or "saving"))
+                task.wait(2)
+                continue
+            end
+
             -- slides go in once the money makers, walkways and pools are down
             local slideState
-            if cfg.slides and (not nextStep or nextStep.tier >= 4) then
+            if smart == "save" then slideState = "skip-save" end
+            if not slideState and cfg.slides and (not nextStep or nextStep.tier >= 4) then
                 for _, pr in ipairs(slideProjects()) do
                     local r = slideStep(pr)
                     if r ~= "done" then slideState = r; break end
                 end
             end
 
+            if slideState == "skip-save" then
+                -- still place planned pieces, but no new slides while saving
+                slideState = nil
+            end
             if slideState == "working" then
                 placed += 1
                 setStatus(("Building slides and towers - %d placed"):format(placed))
@@ -762,11 +934,16 @@ local function buildLoop()
                 if cfg.autoUpgrade and tryUpgrade() then
                     task.wait(2)
                 else
-                    local r, what = fillStep(plan)
+                    local r, what
+                    if smart == "save" then r = "saving" else r, what = fillStep(plan) end
+                    lastFull = (r == "full")
                     if r == "placed" then
                         placed += 1
                         setStatus(("Filling the park: placed %s - %d placed"):format(what, placed))
                         task.wait(cfg.speed)
+                    elseif r == "saving" then
+                        setStatus("Smart: " .. (smartNote or "saving"))
+                        task.wait(2)
                     elseif r == "full" then
                         setStatus("Park is full. Saving up for the next park level to expand.")
                         task.wait(3)
@@ -1018,6 +1195,78 @@ pcall(function()
 end)
 
 --==================================================================
+-- slide assist: you ride, it times everything perfectly
+--  - race start lights: presses the instant they go green (GO!) = PERFECT START
+--  - race circles: presses when the shrinking ring meets the white one = PERFECT
+--  - boost: taps for speed while you're on a slide (never while a circle is up)
+--==================================================================
+local GO_SOUND = "9117261163"
+local lastTap = 0
+local function tapSpace()
+    lastTap = os.clock()
+    pressKey(Enum.KeyCode.Space)
+end
+
+-- green light: the game plays its GO sound the same frame the light turns green
+pcall(function()
+    table.insert(mgConns, game:GetService("SoundService").ChildAdded:Connect(function(s)
+        if not cfg.slideAssist or not s:IsA("Sound") then return end
+        task.defer(function()
+            if tostring(s.SoundId):find(GO_SOUND) then tapSpace() end
+        end)
+    end))
+end)
+
+-- race circles: the outer ring shrinks onto the white one; tap when they line up
+local function watchCircle(g)
+    task.spawn(function()
+        local inner, mover
+        for _ = 1, 30 do
+            for _, f in ipairs(g:GetChildren()) do
+                if f:IsA("Frame") then
+                    local st = f:FindFirstChildOfClass("UIStroke")
+                    if st and st.Color == Color3.new(1, 1, 1) then inner = f else mover = f end
+                end
+            end
+            if inner and mover then break end
+            task.wait()
+        end
+        if not (inner and mover) then return end
+        while g.Parent and cfg.slideAssist do
+            local a, b = mover.AbsoluteSize.X, inner.AbsoluteSize.X
+            if a > 0 and b > 0 and a <= b * 1.04 then
+                tapSpace()
+                break
+            end
+            RunService.RenderStepped:Wait()
+        end
+    end)
+end
+pcall(function()
+    table.insert(mgConns, lp:WaitForChild("PlayerGui").ChildAdded:Connect(function(g)
+        if cfg.slideAssist and g.Name == "RaceCircle" then watchCircle(g) end
+    end))
+end)
+
+-- boost taps while sliding (paused whenever a circle is on screen so it can't miss one)
+task.spawn(function()
+    while alive do
+        if cfg.slideAssist and lp:GetAttribute("Sliding") then
+            local pg = lp:FindFirstChild("PlayerGui")
+            local busy = pg and (pg:FindFirstChild("RaceCircle") or pg:FindFirstChild("RaceStart")
+                or pg:FindFirstChild("MatStart") or pg:FindFirstChild("NeonTaps") or pg:FindFirstChild("RiverPaddle"))
+            -- only on slides that have a boost meter, and never during a start or a circle
+            if pg and pg:FindFirstChild("SlideBoost") and not busy and os.clock() - lastTap > 0.12 then
+                tapSpace()
+            end
+            task.wait(0.12)
+        else
+            task.wait(0.25)
+        end
+    end
+end)
+
+--==================================================================
 -- UI (WindUI)
 --==================================================================
 local function guiRoot()
@@ -1073,6 +1322,13 @@ TBuild:Toggle({
         saveConfig()
         if v then task.spawn(buildLoop) end
     end,
+})
+TBuild:Toggle({
+    Title = "Smart Build",
+    Desc = "Spends on what earns the most next: money makers and pools first, then parking upgrades (more guests), dive tower upgrades, swapping old decor for the best kind, and it saves up when a big upgrade is close.",
+    Value = cfg.smart,
+    Callback = function(v)
+        if not uiReady then return end cfg.smart = v; saveConfig() end,
 })
 TBuild:Toggle({
     Title = "Build Slides + Towers",
@@ -1137,6 +1393,15 @@ TGames:Toggle({
     Value = cfg.autoJoin,
     Callback = function(v)
         if not uiReady then return end cfg.autoJoin = v; saveConfig() end,
+})
+TGames:Toggle({
+    Title = "Slide Assist (Perfect)",
+    Desc = "You ride, it times it: PERFECT start on the green light, PERFECT on every race circle, and boost taps the whole way down.",
+    Value = cfg.slideAssist,
+    Callback = function(v)
+        if not uiReady then return end
+        cfg.slideAssist = v; saveConfig()
+    end,
 })
 TGames:Toggle({
     Title = "Auto Play Park Run",
