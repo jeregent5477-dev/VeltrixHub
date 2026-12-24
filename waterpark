@@ -98,6 +98,7 @@ local cfg = {
     keepCash = 0,   -- never spend below this
     speed = 0.35,   -- seconds between placements
     v2 = false,
+    v3 = false,
 }
 
 local function saveConfig()
@@ -120,6 +121,7 @@ if canFile then
 end
 
 if not cfg.v2 then cfg.autoBuild = true; cfg.v2 = true; saveConfig() end
+if not cfg.v3 then cfg.autoBuild = true; cfg.v3 = true; saveConfig() end
 
 --==================================================================
 -- park info
@@ -1033,6 +1035,8 @@ end
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 WindUIRef = WindUI
 
+-- the menu fires its callbacks once while it builds itself: ignore those so it can't flip settings
+local uiReady = false
 local Window = WindUI:CreateWindow({
     Title = "Veltrix Hub",
     Author = "WaterPark | by ZVLQRXS",
@@ -1063,6 +1067,7 @@ TBuild:Toggle({
     Desc = "Builds the whole park in order and keeps going as money comes in. Normal prices.",
     Value = cfg.autoBuild,
     Callback = function(v)
+        if not uiReady then return end
         if v == cfg.autoBuild then return end
         cfg.autoBuild = v
         saveConfig()
@@ -1073,39 +1078,45 @@ TBuild:Toggle({
     Title = "Build Slides + Towers",
     Desc = "Steel towers with stairs, a body slide on top and the slide built piece by piece.",
     Value = cfg.slides,
-    Callback = function(v) cfg.slides = v; saveConfig() end,
+    Callback = function(v)
+        if not uiReady then return end cfg.slides = v; saveConfig() end,
 })
 TBuild:Toggle({
     Title = "Never Stop Building",
     Desc = "After the plan: keeps decorating in a neat layout - loungers by the pools, tree avenues, gardens - as money comes in.",
     Value = cfg.keepFilling,
-    Callback = function(v) cfg.keepFilling = v; saveConfig() end,
+    Callback = function(v)
+        if not uiReady then return end cfg.keepFilling = v; saveConfig() end,
 })
 TBuild:Slider({
     Title = "Build More At",
     Desc = "Once the plan is done, place another piece every time you have this much.",
     Step = 100,
     Value = { Min = 100, Max = 20000, Default = cfg.fillAt },
-    Callback = function(v) v = tonumber(v); if v then cfg.fillAt = v; saveConfig() end end,
+    Callback = function(v)
+        if not uiReady then return end v = tonumber(v); if v then cfg.fillAt = v; saveConfig() end end,
 })
 TBuild:Toggle({
     Title = "Auto Claim Free Stuff",
     Desc = "Codes, daily reward, playtime rewards and offline cash, checked every minute.",
     Value = cfg.autoClaim,
-    Callback = function(v) cfg.autoClaim = v; saveConfig() end,
+    Callback = function(v)
+        if not uiReady then return end cfg.autoClaim = v; saveConfig() end,
 })
 TBuild:Toggle({
     Title = "Auto Upgrade Park",
     Desc = "When the plan is done, buy the next park level and build out the bigger plot.",
     Value = cfg.autoUpgrade,
-    Callback = function(v) cfg.autoUpgrade = v; saveConfig() end,
+    Callback = function(v)
+        if not uiReady then return end cfg.autoUpgrade = v; saveConfig() end,
 })
 TBuild:Slider({
     Title = "Keep Cash",
     Desc = "Never spend below this much money.",
     Step = 100,
     Value = { Min = 0, Max = 50000, Default = cfg.keepCash },
-    Callback = function(v) v = tonumber(v); if v then cfg.keepCash = v; saveConfig() end end,
+    Callback = function(v)
+        if not uiReady then return end v = tonumber(v); if v then cfg.keepCash = v; saveConfig() end end,
 })
 TBuild:Button({
     Title = "Plan Preview",
@@ -1124,13 +1135,15 @@ TGames:Toggle({
     Title = "Auto Join + Vote",
     Desc = "Joins every minigame invite, votes Park Run when it's offered and your park, skips the drive.",
     Value = cfg.autoJoin,
-    Callback = function(v) cfg.autoJoin = v; saveConfig() end,
+    Callback = function(v)
+        if not uiReady then return end cfg.autoJoin = v; saveConfig() end,
 })
 TGames:Toggle({
     Title = "Auto Play Park Run",
     Desc = "Runs the course for you on the shortest line, dashes on every straight, jumps gaps and gets straight back up if you're knocked over.",
     Value = cfg.autoPlay,
-    Callback = function(v) cfg.autoPlay = v; saveConfig() end,
+    Callback = function(v)
+        if not uiReady then return end cfg.autoPlay = v; saveConfig() end,
 })
 
 local TMisc = Window:Tab({ Title = "Misc", Icon = "settings" })
@@ -1200,6 +1213,8 @@ btn.MouseButton1Click:Connect(function()
     local ok = pcall(function() Window:Toggle() end)
     if not ok then pcall(function() Window:Open() end) end
 end)
+
+task.delay(3, function() uiReady = true end)
 
 if cfg.autoBuild then task.spawn(buildLoop) end
 
