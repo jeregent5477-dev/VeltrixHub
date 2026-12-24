@@ -20,7 +20,7 @@
       (4 slides once the plot is big enough); diving boards at every pool
     - Benches, loungers and vending machines turn to face the pools / walkways
     - Slides are only extended when the rest of the slide is affordable, so they never hang open
-    - "V" button on the left side of the screen reopens the menu any time (drag it anywhere)
+    - "V" button in the top bar reopens the menu any time (drag it anywhere)
     - Never Stop Building: once the plan is done it keeps filling every free spot as money
       comes in (every $1k by default), uses free pool tiles, and once the plot is full it
       saves up and upgrades the park to get more land
@@ -838,8 +838,8 @@ toggleGui.ResetOnSpawn = false
 toggleGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 toggleGui.DisplayOrder = 999
 local btn = Instance.new("TextButton")
-btn.Size = UDim2.fromOffset(46, 46)
-btn.Position = UDim2.new(0, 12, 0.5, -23)
+btn.Size = UDim2.fromOffset(40, 40)
+btn.Position = UDim2.new(0, 150, 0, 6) -- top bar, next to the Roblox buttons
 btn.BackgroundColor3 = Color3.fromRGB(24, 18, 28)
 btn.Text = "V"
 btn.TextColor3 = Color3.fromRGB(236, 72, 153)
