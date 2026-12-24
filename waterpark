@@ -19,6 +19,8 @@
     - Slides + towers: steel towers with stairs and a body slide on top, built piece by piece
       (4 slides once the plot is big enough); diving boards at every pool
     - Benches, loungers and vending machines turn to face the pools / walkways
+    - Slides are only extended when the rest of the slide is affordable, so they never hang open
+    - "V" button on the left side of the screen reopens the menu any time (drag it anywhere)
     - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
       and your offline cash
 ]]
@@ -46,6 +48,22 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
 local Templates = ReplicatedStorage:WaitForChild("BuildTemplates", 10)
 local BuildConfig
 pcall(function() BuildConfig = require(ReplicatedStorage:WaitForChild("Shared", 10):WaitForChild("BuildConfig", 10)) end)
+
+-- InvokeServer with a time limit, so one slow server reply can't freeze the builder
+local function inv(remote, ...)
+    if not remote then return false, "no remote" end
+    local args = table.pack(...)
+    local done, res = false, nil
+    task.spawn(function()
+        res = table.pack(pcall(function() return remote:InvokeServer(table.unpack(args, 1, args.n)) end))
+        done = true
+    end)
+    local t = os.clock()
+    while not done and os.clock() - t < 10 do task.wait(0.05) end
+    if not done then return false, "timeout" end
+    if not res[1] then return false, tostring(res[2]) end
+    return table.unpack(res, 2, res.n)
+end
 
 local WindUIRef
 local function notify(text)
@@ -270,6 +288,7 @@ end
 local STRAIGHT = { k = "S", n = 20, d = 2, o = true }
 local function turn(t) return { k = "T", n = 20, t = t, d = 2, o = true } end
 local STOP = { k = "W", n = 15 }
+local PIECE_COST, STOP_COST = 230, 460 -- what the game charged per tube piece / stop
 
 local function slideProjects()
     local x0, x1, z0, z1 = bounds()
@@ -323,6 +342,7 @@ local function slidePath(start)
 end
 
 local deadSlides = {}
+local slideWait = {}
 
 -- returns: "done" | "wait" (money) | "skip" | "working"
 local function slideStep(pr)
@@ -330,10 +350,10 @@ local function slideStep(pr)
     if deadSlides[key] then return "done" end
     local R = Remotes
     local function placeItem(item, x, z, rot, level)
-        local ok, a, b = pcall(function() return R.PlaceItem:InvokeServer(item, x, z, rot, 0, nil, level) end)
-        if ok and a then return "working" end
-        if tostring(b or a):lower():find("money") then return "wait" end
-        return "skip", tostring(b or a)
+        local a, b = inv(R.PlaceItem, item, x, z, rot, 0, nil, level)
+        if a then return "working" end
+        if tostring(b):lower():find("money") or b == "timeout" then return "wait" end
+        return "skip", tostring(b)
     end
     -- tower
     for level = 0, pr.h - 1 do
@@ -361,15 +381,28 @@ local function slideStep(pr)
     local last = path[#path]
     if last and (last.k == "W" or last.k == "X") then return "done" end
     local piece = pr.pieces[#path + 1] or STOP
-    local ok, a, b = pcall(function() return R.SlideAction:InvokeServer("add", start, piece) end)
-    if ok and a then return "working" end
-    local msg = tostring(b or a)
-    if msg:lower():find("money") then return "wait" end
+    -- only add pieces when the whole rest of the slide is affordable, so a slide is
+    -- never left hanging open (water pouring onto the grass) while money comes in
+    local left = 0
+    for i = #path + 1, #pr.pieces do left += (pr.pieces[i].k == "W") and STOP_COST or PIECE_COST end
+    if left == 0 then left = STOP_COST end
+    if money() - cfg.keepCash < left then
+        if #path > 0 and money() - cfg.keepCash >= STOP_COST and os.clock() - (slideWait[pr.x .. "," .. pr.z] or os.clock()) > 90 then
+            piece = STOP -- waited long enough: close it off here
+        else
+            slideWait[pr.x .. "," .. pr.z] = slideWait[pr.x .. "," .. pr.z] or os.clock()
+            return "wait"
+        end
+    end
+    local a, b = inv(R.SlideAction, "add", start, piece)
+    if a then slideWait[pr.x .. "," .. pr.z] = nil; return "working" end
+    local msg = tostring(b)
+    if msg:lower():find("money") or msg == "timeout" then return "wait" end
     if piece.k ~= "W" then
         -- the next piece doesn't fit: close the slide with a stop here
-        local ok2, a2, b2 = pcall(function() return R.SlideAction:InvokeServer("add", start, STOP) end)
-        if ok2 and a2 then return "working" end
-        if tostring(b2 or a2):lower():find("money") then return "wait" end
+        local a2, b2 = inv(R.SlideAction, "add", start, STOP)
+        if a2 then return "working" end
+        if tostring(b2):lower():find("money") then return "wait" end
     end
     deadSlides[key] = true
     return "skip"
@@ -388,7 +421,7 @@ local function fixRotations(plan)
         local rot = k and want[k]
         if rot and (b:GetAttribute("Rot") or 0) ~= rot and not rotFixed[k] and (b.Name == "Bench" or b.Name == "VendingMachine" or b.Name == "SunLounger") then
             rotFixed[k] = true
-            pcall(function() Remotes.BuildAction:InvokeServer("move", b, { gx, gz, rot, nil }) end)
+            inv(Remotes.BuildAction, "move", b, { gx, gz, rot, nil })
             task.wait(cfg.speed)
         end
     end
@@ -407,10 +440,7 @@ local function setStatus(text)
 end
 
 local function place(step)
-    local ok, a, b = pcall(function()
-        return Remotes.PlaceItem:InvokeServer(step.item, step.x, step.z, step.rot, 0, nil, nil)
-    end)
-    if not ok then return false, tostring(a) end
+    local a, b = inv(Remotes.PlaceItem, step.item, step.x, step.z, step.rot, 0, nil, nil)
     return a and true or false, b
 end
 
@@ -418,8 +448,8 @@ local function tryUpgrade()
     if not BuildConfig then return false end
     local nextLevel = BuildConfig.PARK_LEVELS[parkLevel() + 1]
     if not nextLevel or money() - cfg.keepCash < nextLevel.price then return false end
-    local ok, res, msg = pcall(function() return Remotes.UpgradePark:InvokeServer() end)
-    if ok and res then
+    local res, msg = inv(Remotes.UpgradePark)
+    if res then
         notify("Park upgraded to level " .. tostring(parkLevel()) .. " - laying out the bigger plot")
         skipped = {}
         return true
@@ -428,10 +458,12 @@ local function tryUpgrade()
 end
 
 local building = false
+local lastBeat = os.clock()
 local function buildLoop()
     if building then return end
     building = true
     while alive and cfg.autoBuild do
+        lastBeat = os.clock()
         if not lp:GetAttribute("PlotId") then
             setStatus("Claim a plot first")
             task.wait(2)
@@ -526,9 +558,9 @@ local function claimAll()
     local function invoke(remote, ...)
         local r = Remotes:FindFirstChild(remote)
         if not r then return false end
-        local ok, a, b = pcall(r.InvokeServer, r, ...)
+        local a, b = inv(r, ...)
         task.wait(0.4)
-        if ok and a then
+        if a then
             if type(b) == "number" then got += b end
             return true
         end
@@ -561,6 +593,18 @@ end)
 --==================================================================
 -- UI (WindUI)
 --==================================================================
+local function guiRoot()
+    local ok, h = pcall(function() return gethui and gethui() end)
+    if ok and h then return h end
+    return game:GetService("CoreGui")
+end
+-- clear menus left over from an earlier run so the new one can't load hidden
+for _, root in ipairs({ guiRoot(), game:GetService("CoreGui") }) do
+    for _, g in ipairs(root:GetChildren()) do
+        if g.Name == "WindUI" or g.Name == "VeltrixToggle" then pcall(function() g:Destroy() end) end
+    end
+end
+
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 WindUIRef = WindUI
 
@@ -656,7 +700,67 @@ TMisc:Button({
     end,
 })
 
+-- our own always-there button: brings the menu back even after it's closed with the X
+local toggleGui = Instance.new("ScreenGui")
+toggleGui.Name = "VeltrixToggle"
+toggleGui.ResetOnSpawn = false
+toggleGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+toggleGui.DisplayOrder = 999
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.fromOffset(46, 46)
+btn.Position = UDim2.new(0, 12, 0.5, -23)
+btn.BackgroundColor3 = Color3.fromRGB(24, 18, 28)
+btn.Text = "V"
+btn.TextColor3 = Color3.fromRGB(236, 72, 153)
+btn.Font = Enum.Font.GothamBlack
+btn.TextSize = 22
+btn.AutoButtonColor = true
+btn.Parent = toggleGui
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = btn
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(124, 77, 255)
+stroke.Thickness = 2
+stroke.Parent = btn
+pcall(function() toggleGui.Parent = guiRoot() end)
+
+local dragging, dragStart, startPos, moved = false, nil, nil, false
+btn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging, moved, dragStart, startPos = true, false, input.Position, btn.Position
+    end
+end)
+game:GetService("UserInputService").InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        if d.Magnitude > 4 then moved = true end
+        btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+btn.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+btn.MouseButton1Click:Connect(function()
+    if moved then return end
+    local ok = pcall(function() Window:Toggle() end)
+    if not ok then pcall(function() Window:Open() end) end
+end)
+
 if cfg.autoBuild then task.spawn(buildLoop) end
+
+-- watchdog: if the builder ever stalls, start it again
+task.spawn(function()
+    while alive do
+        task.wait(20)
+        if cfg.autoBuild and os.clock() - lastBeat > 45 then
+            building = false
+            task.spawn(buildLoop)
+        end
+    end
+end)
 
 env.VeltrixWaterPark = {
     cfg = cfg,
@@ -669,6 +773,7 @@ env.VeltrixWaterPark = {
         alive = false
         cfg.autoBuild = false
         pcall(function() Window:Destroy() end)
+        pcall(function() toggleGui:Destroy() end)
         env.VeltrixWaterPark = nil
     end,
 }
