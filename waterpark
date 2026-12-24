@@ -21,6 +21,9 @@
     - Benches, loungers and vending machines turn to face the pools / walkways
     - Slides are only extended when the rest of the slide is affordable, so they never hang open
     - "V" button on the left side of the screen reopens the menu any time (drag it anywhere)
+    - Never Stop Building: once the plan is done it keeps filling every free spot as money
+      comes in (every $1k by default), uses free pool tiles, and once the plot is full it
+      saves up and upgrades the park to get more land
     - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
       and your offline cash
 ]]
@@ -84,6 +87,8 @@ local cfg = {
     autoUpgrade = true,
     autoClaim = true,   -- codes, daily reward, playtime rewards, offline cash
     slides = true,      -- towers + water slides
+    keepFilling = true, -- after the plan: keep placing more as money comes in
+    fillAt = 1000,      -- start filling once you have this much
     keepCash = 0,   -- never spend below this
     speed = 0.35,   -- seconds between placements
     v2 = false,
@@ -464,6 +469,102 @@ local function tryUpgrade()
     return false, msg
 end
 
+--==================================================================
+-- keep building: once the plan is done, fill every free cell as money comes in,
+-- use free pool tiles / free paths, and only save up once the plot is full
+--==================================================================
+local fillSkip = {}
+local FILL_ITEMS = {
+    -- item, weight (how often), max count (nil = no cap)
+    { "PalmTree", 4 }, { "SakuraTree", 2 }, { "PineTree", 3 }, { "Tree", 5 },
+    { "BigBush", 2 }, { "RoundBush", 3 }, { "FlowerPot", 4 }, { "TallGrass", 2 },
+    { "ParasolLounger", 3 }, { "SunLounger", 3 }, { "BeachChair", 3 }, { "Bench", 3 },
+    { "VendingMachine", 3, 14 }, { "AccessoryMachine", 2, 6 },
+    { "Fountain", 1, 4 }, { "CrystalCluster", 1 }, { "RockPile", 1 }, { "GrassyRock", 1 }, { "SmallRocks", 1 },
+}
+
+local function countOf(name)
+    local plot = myPlot()
+    local n = 0
+    if plot and plot:FindFirstChild("Builds") then
+        for _, b in ipairs(plot.Builds:GetChildren()) do if b.Name == name then n += 1 end end
+    end
+    return n
+end
+
+local function fillStep(plan)
+    if not cfg.keepFilling then return "off" end
+    local x0, x1, z0, z1 = bounds()
+    if not x0 then return "off" end
+    local occ = occupied()
+    local inPlan = {}
+    for _, st in ipairs(plan) do inPlan[st.x .. "," .. st.z] = true end
+
+    local function free(x, z)
+        local k = x .. "," .. z
+        return x >= x0 and x <= x1 and z >= z0 and z <= z1 and not occ[k] and not inPlan[k] and not fillSkip[k]
+    end
+    local function try(item, x, z, rot)
+        local a, b = inv(Remotes.PlaceItem, item, x, z, rot or 0, 0, nil, nil)
+        if a then return true end
+        if not tostring(b):lower():find("money") and b ~= "timeout" then fillSkip[x .. "," .. z] = true end
+        return false
+    end
+
+    -- free pool tiles: grow the pools you already have
+    if (lp:GetAttribute("FreePools") or 0) > 0 then
+        local plot = myPlot()
+        for _, b in ipairs(plot.Builds:GetChildren()) do
+            if b.Name == "PoolTile" then
+                local x, z = b:GetAttribute("GX"), b:GetAttribute("GZ")
+                for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+                    local nx, nz = x + d[1], z + d[2]
+                    if free(nx, nz) and try("PoolTile", nx, nz) then return "placed", "free pool tile" end
+                end
+            end
+        end
+    end
+
+    -- the rest needs money
+    local budget = money() - cfg.keepCash
+    if money() < cfg.fillAt then return "wait" end
+
+    -- collect free cells, spread out (every other cell so the park stays walkable)
+    local cells = {}
+    for x = x0 + 1, x1 - 1 do
+        for z = z0 + 1, z1 - 1 do
+            if (x + z) % 2 == 0 and free(x, z) then table.insert(cells, { x, z }) end
+        end
+    end
+    if #cells == 0 then return "full" end
+
+    -- pick an item we can afford, weighted toward the nicer ones
+    local choices, total = {}, 0
+    for _, e in ipairs(FILL_ITEMS) do
+        local name, w, cap = e[1], e[2], e[3]
+        if unlocked(name) and priceOf(name) <= budget and (not cap or countOf(name) < cap) then
+            local t = Templates:FindFirstChild(name)
+            if (t:GetAttribute("W") or 1) == 1 and (t:GetAttribute("D") or 1) == 1 then
+                -- pricier pieces are more appealing: weight them up when affordable
+                local ww = w * (1 + math.min(priceOf(name), budget) / 500)
+                table.insert(choices, { name, ww })
+                total += ww
+            end
+        end
+    end
+    if total == 0 then return "wait" end
+    local r = math.random() * total
+    local item = choices[1][1]
+    for _, c in ipairs(choices) do
+        r -= c[2]
+        if r <= 0 then item = c[1] break end
+    end
+
+    local cell = cells[math.random(1, #cells)]
+    if try(item, cell[1], cell[2], math.random(0, 3)) then return "placed", item end
+    return "wait"
+end
+
 local building = false
 local lastBeat = os.clock()
 local function buildLoop()
@@ -510,8 +611,18 @@ local function buildLoop()
                 if cfg.autoUpgrade and tryUpgrade() then
                     task.wait(2)
                 else
-                    setStatus(("Plan done (%d placed). Waiting for the next park level."):format(placed))
-                    task.wait(3)
+                    local r, what = fillStep(plan)
+                    if r == "placed" then
+                        placed += 1
+                        setStatus(("Filling the park: placed %s - %d placed"):format(what, placed))
+                        task.wait(cfg.speed)
+                    elseif r == "full" then
+                        setStatus("Park is full. Saving up for the next park level to expand.")
+                        task.wait(3)
+                    else
+                        setStatus(("Plan done. Adding more as money comes in (next at $%d)"):format(cfg.fillAt))
+                        task.wait(2)
+                    end
                 end
             elseif money() - cfg.keepCash < priceOf(nextStep.item) then
                 setStatus(("Saving up for %s ($%d) - %d left in the plan"):format(nextStep.item, priceOf(nextStep.item), left))
@@ -656,6 +767,19 @@ TBuild:Toggle({
     Desc = "Steel towers with stairs, a body slide on top and the slide built piece by piece.",
     Value = cfg.slides,
     Callback = function(v) cfg.slides = v; saveConfig() end,
+})
+TBuild:Toggle({
+    Title = "Never Stop Building",
+    Desc = "After the plan: keeps filling the park with trees, loungers, shops and more, and uses your free pool tiles.",
+    Value = cfg.keepFilling,
+    Callback = function(v) cfg.keepFilling = v; saveConfig() end,
+})
+TBuild:Slider({
+    Title = "Build More At",
+    Desc = "Once the plan is done, place another piece every time you have this much.",
+    Step = 100,
+    Value = { Min = 100, Max = 20000, Default = cfg.fillAt },
+    Callback = function(v) v = tonumber(v); if v then cfg.fillAt = v; saveConfig() end end,
 })
 TBuild:Toggle({
     Title = "Auto Claim Free Stuff",
