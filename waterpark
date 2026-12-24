@@ -16,6 +16,8 @@
       and a diving tower as soon as your park level unlocks them
     - Auto Upgrade: buys the next park level when the plan is done and you can afford it,
       then lays out the bigger plot
+    - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
+      and your offline cash
 ]]
 
 local DISCORD_INVITE = "https://discord.gg/DvFE6cVV5N"
@@ -57,10 +59,12 @@ end
 local canFile = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
 
 local cfg = {
-    autoBuild = false,
+    autoBuild = true,
     autoUpgrade = true,
+    autoClaim = true,   -- codes, daily reward, playtime rewards, offline cash
     keepCash = 0,   -- never spend below this
     speed = 0.35,   -- seconds between placements
+    v2 = false,
 }
 
 local function saveConfig()
@@ -81,6 +85,8 @@ if canFile then
         end
     end)
 end
+
+if not cfg.v2 then cfg.autoBuild = true; cfg.v2 = true; saveConfig() end
 
 --==================================================================
 -- park info
@@ -349,6 +355,49 @@ local function previewCount()
 end
 
 --==================================================================
+-- free stuff: the game's own Rewards / RedeemCode remotes, same as its buttons
+--==================================================================
+local CODES = { "RELEASE" }
+local claimed = {}
+
+local function claimAll()
+    local got = 0
+    local function invoke(remote, ...)
+        local r = Remotes:FindFirstChild(remote)
+        if not r then return false end
+        local ok, a, b = pcall(r.InvokeServer, r, ...)
+        task.wait(0.4)
+        if ok and a then
+            if type(b) == "number" then got += b end
+            return true
+        end
+        return false
+    end
+    for _, code in ipairs(CODES) do
+        if not claimed["code:" .. code] then
+            invoke("RedeemCode", code)
+            claimed["code:" .. code] = true
+        end
+    end
+    invoke("Rewards", "daily")
+    invoke("Rewards", "offline")
+    for i = 1, 8 do
+        if not claimed["play" .. i] and invoke("Rewards", "play", i) then claimed["play" .. i] = true end
+    end
+    return got
+end
+
+task.spawn(function()
+    while alive do
+        if cfg.autoClaim then
+            local got = claimAll()
+            if got > 0 then notify(("Claimed free rewards: +$%d"):format(got)) end
+        end
+        task.wait(60)
+    end
+end)
+
+--==================================================================
 -- UI (WindUI)
 --==================================================================
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
@@ -384,10 +433,17 @@ TBuild:Toggle({
     Desc = "Builds the whole park in order and keeps going as money comes in. Normal prices.",
     Value = cfg.autoBuild,
     Callback = function(v)
+        if v == cfg.autoBuild then return end
         cfg.autoBuild = v
         saveConfig()
         if v then task.spawn(buildLoop) end
     end,
+})
+TBuild:Toggle({
+    Title = "Auto Claim Free Stuff",
+    Desc = "Codes, daily reward, playtime rewards and offline cash, checked every minute.",
+    Value = cfg.autoClaim,
+    Callback = function(v) cfg.autoClaim = v; saveConfig() end,
 })
 TBuild:Toggle({
     Title = "Auto Upgrade Park",
