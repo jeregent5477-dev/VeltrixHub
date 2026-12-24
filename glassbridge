@@ -1,0 +1,278 @@
+--[[
+    Veltrix Hub | Impossible Squid Game Glass Bridge 2  (placeId 16993432698)
+    by ZVLQRXS
+
+    - Glass ESP: safe glass turns green, glass that breaks turns red. Follows every new bridge.
+    - Auto Farm Cash + Wins: claims the finish reward through the game's own ClaimReward remote
+      every time the server's 10 second cooldown is up (+15,000 cash and +1 win each, 30,000 with
+      Double Cash). Stops by itself at your target (default 1,000,000,000).
+
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/glassbridge"))()
+]]
+
+local env = getgenv and getgenv() or _G
+if env.VeltrixGlassBridge and env.VeltrixGlassBridge.Destroy then
+    pcall(env.VeltrixGlassBridge.Destroy)
+end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local lp = Players.LocalPlayer
+
+local alive = true
+local conns = {}
+local function bind(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+-------------------------------------------------------------------- config
+local CFG_FILE = "VeltrixHub/GlassBridge.json"
+local cfg = {
+    esp = true,
+    farm = false,
+    target = 1000000000,
+}
+pcall(function()
+    if isfile and isfile(CFG_FILE) then
+        for k, v in pairs(HttpService:JSONDecode(readfile(CFG_FILE))) do
+            if cfg[k] ~= nil then cfg[k] = v end
+        end
+    end
+end)
+local function saveConfig()
+    pcall(function()
+        if makefolder and not (isfolder and isfolder("VeltrixHub")) then makefolder("VeltrixHub") end
+        if writefile then writefile(CFG_FILE, HttpService:JSONEncode(cfg)) end
+    end)
+end
+
+local function stat(name)
+    local ls = lp:FindFirstChild("leaderstats")
+    local v = ls and ls:FindFirstChild(name)
+    return v and v.Value or 0
+end
+
+local function short(n)
+    n = tonumber(n) or 0
+    if n >= 1e9 then return ("%.2fB"):format(n / 1e9) end
+    if n >= 1e6 then return ("%.2fM"):format(n / 1e6) end
+    if n >= 1e3 then return ("%.1fK"):format(n / 1e3) end
+    return tostring(math.floor(n))
+end
+
+-------------------------------------------------------------------- glass ESP
+-- each Segment has two glass panes; the server makes the safe one solid (CanCollide true)
+local SAFE = Color3.fromRGB(40, 255, 90)
+local WRONG = Color3.fromRGB(255, 40, 40)
+local painted = {} -- part -> { Color, Material, Transparency }
+
+local function segmentsFolder()
+    local s = workspace:FindFirstChild("segmentSystem")
+    return s and s:FindFirstChild("Segments")
+end
+
+local function paint(part)
+    if not part:IsA("BasePart") then return end
+    if not painted[part] then
+        painted[part] = { part.Color, part.Material, part.Transparency }
+    end
+    part.Color = part.CanCollide and SAFE or WRONG
+    part.Material = Enum.Material.Neon
+    part.Transparency = 0.35
+end
+
+local function unpaintAll()
+    for part, old in pairs(painted) do
+        if part.Parent then
+            part.Color, part.Material, part.Transparency = old[1], old[2], old[3]
+        end
+    end
+    painted = {}
+end
+
+local function paintAll()
+    local segs = segmentsFolder()
+    if not segs then return end
+    for _, seg in ipairs(segs:GetChildren()) do
+        local folder = seg:FindFirstChildOfClass("Folder")
+        if folder then
+            for _, p in ipairs(folder:GetChildren()) do paint(p) end
+        end
+    end
+end
+
+-- the bridge is rebuilt between rounds, so keep it painted
+task.spawn(function()
+    while alive do
+        if cfg.esp then
+            for part in pairs(painted) do
+                if not part.Parent then painted[part] = nil end
+            end
+            paintAll()
+        end
+        task.wait(1)
+    end
+end)
+
+-------------------------------------------------------------------- auto farm
+local ClaimReward = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("ClaimReward")
+local COOLDOWN = 10.5 -- the server ignores claims for 10 s after each one
+local farmStart, farmCash0, farmWins0 = nil, 0, 0
+local claims = 0
+local status = "Idle"
+local statusPara
+
+local function setStatus(t)
+    status = t
+    if statusPara then pcall(function() statusPara:SetDesc(t) end) end
+end
+
+local farming = false
+local function farmLoop()
+    if farming then return end
+    farming = true
+    farmStart, farmCash0, farmWins0 = os.clock(), stat("Cash"), stat("Wins")
+    claims = 0
+    while alive and cfg.farm do
+        local cash = stat("Cash")
+        if cash >= cfg.target then
+            cfg.farm = false
+            saveConfig()
+            setStatus(("Target reached: %s cash. Farm stopped."):format(short(cash)))
+            break
+        end
+        -- the reward needs a character; wait out a respawn
+        local char = lp.Character
+        if not (char and char:FindFirstChild("HumanoidRootPart")) then
+            setStatus("Waiting for your character...")
+            task.wait(1)
+        else
+            pcall(function() ClaimReward:FireServer() end)
+            claims += 1
+            local t0 = os.clock()
+            while alive and cfg.farm and os.clock() - t0 < COOLDOWN do
+                local mins = math.max((os.clock() - farmStart) / 60, 1 / 60)
+                local gained = stat("Cash") - farmCash0
+                local perMin = gained / mins
+                local left = cfg.target - stat("Cash")
+                local eta = perMin > 0 and left / perMin or 0
+                local etaText
+                if perMin <= 0 then
+                    etaText = "working it out"
+                elseif eta >= 60 then
+                    etaText = ("%.1f hours"):format(eta / 60)
+                else
+                    etaText = ("%d min"):format(math.ceil(eta))
+                end
+                setStatus(("Farming: +%s cash, +%d wins this session\n%s cash/min | %s to %s"):format(
+                    short(gained), stat("Wins") - farmWins0, short(perMin), etaText, short(cfg.target)))
+                task.wait(0.5)
+            end
+        end
+    end
+    farming = false
+    if not cfg.farm and alive and not status:find("Target") then setStatus("Farm off") end
+end
+
+-------------------------------------------------------------------- UI
+local function guiRoot()
+    local ok, h = pcall(function() return gethui and gethui() end)
+    if ok and h then return h end
+    return game:GetService("CoreGui")
+end
+for _, root in ipairs({ guiRoot(), game:GetService("CoreGui") }) do
+    for _, g in ipairs(root:GetChildren()) do
+        if g.Name == "WindUI" then pcall(function() g:Destroy() end) end
+    end
+end
+
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+local uiReady = false
+
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix Hub",
+    Author = "Glass Bridge | by ZVLQRXS",
+    Icon = "gem",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(520, 360),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 150,
+    ToggleKey = Enum.KeyCode.RightShift,
+    User = { Enabled = false },
+    OpenButton = {
+        Title = "Veltrix",
+        Enabled = true,
+        Draggable = true,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+    },
+})
+Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+
+local TMain = Window:Tab({ Title = "Main", Icon = "gem" })
+
+TMain:Toggle({
+    Title = "Glass ESP",
+    Desc = "Green = safe glass, red = breaks. Follows each new bridge.",
+    Value = cfg.esp,
+    Callback = function(v)
+        if not uiReady then return end
+        cfg.esp = v
+        saveConfig()
+        if v then paintAll() else unpaintAll() end
+    end,
+})
+
+local TFarm = Window:Tab({ Title = "Farm", Icon = "dollar-sign" })
+statusPara = TFarm:Paragraph({ Title = "Status", Desc = status })
+
+TFarm:Toggle({
+    Title = "Auto Farm Cash + Wins",
+    Desc = "Claims the finish reward every 10.5 s (the server's cooldown): +15K cash (+30K with Double Cash) and +1 win each time.",
+    Value = cfg.farm,
+    Callback = function(v)
+        if not uiReady then return end
+        cfg.farm = v
+        saveConfig()
+        if v then task.spawn(farmLoop) end
+    end,
+})
+
+TFarm:Input({
+    Title = "Stop At Cash",
+    Desc = "Farm stops by itself when you reach this. Default 1000000000 (1B).",
+    Value = tostring(cfg.target),
+    Placeholder = "1000000000",
+    Callback = function(v)
+        if not uiReady then return end
+        local n = tonumber((tostring(v):gsub("[,%s]", "")))
+        if n and n > 0 then cfg.target = n; saveConfig() end
+    end,
+})
+
+task.delay(2, function() uiReady = true end)
+
+if cfg.esp then paintAll() end
+if cfg.farm then task.spawn(farmLoop) end
+
+pcall(function()
+    WindUI:Notify({ Title = "Veltrix", Content = "Glass Bridge loaded. RightShift toggles the menu.", Duration = 5, Icon = "check" })
+end)
+
+-------------------------------------------------------------------- cleanup
+env.VeltrixGlassBridge = {
+    cfg = cfg,
+    status = function() return status end,
+    Destroy = function()
+        alive = false
+        cfg.farm = false
+        unpaintAll()
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        pcall(function() Window:Destroy() end)
+    end,
+}
