@@ -1,0 +1,453 @@
+--[[
+    Veltrix Hub | Build Your WaterPark (auto build)
+    By: ZVLQRXS
+    Discord: https://discord.gg/DvFE6cVV5N
+
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/jeregent5477-dev/VeltrixHub/main/waterpark"))()
+
+    Everything goes through the game's own PlaceItem / UpgradePark remotes (the same calls the
+    build menu makes) and the game charges its normal prices, so the park is real and saved.
+
+    CHANGELOG V1.0
+    - Auto Build: lays out a full park around your entrance and keeps building as money comes in
+    - Money first: vending machines go down first so the park pays for the rest
+    - Promenade, boardwalks and a back walkway; left, right and back pools
+    - Benches by the pools, a tree and flower border, sun loungers / palms / bushes / fountain
+      and a diving tower as soon as your park level unlocks them
+    - Auto Upgrade: buys the next park level when the plan is done and you can afford it,
+      then lays out the bigger plot
+]]
+
+local DISCORD_INVITE = "https://discord.gg/DvFE6cVV5N"
+local CONFIG_FILE = "VeltrixHub/WaterPark.json"
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+if env.VeltrixWaterPark and env.VeltrixWaterPark.Destroy then
+    pcall(env.VeltrixWaterPark.Destroy)
+end
+
+local alive = true
+
+--==================================================================
+-- game modules and remotes
+--==================================================================
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+local Templates = ReplicatedStorage:WaitForChild("BuildTemplates", 10)
+local BuildConfig
+pcall(function() BuildConfig = require(ReplicatedStorage:WaitForChild("Shared", 10):WaitForChild("BuildConfig", 10)) end)
+
+local WindUIRef
+local function notify(text)
+    if WindUIRef then
+        local ok = pcall(function() WindUIRef:Notify({ Title = "Veltrix", Content = text, Duration = 4, Icon = "bell" }) end)
+        if ok then return end
+    end
+    print("[Veltrix] " .. text)
+end
+
+--==================================================================
+-- config
+--==================================================================
+local canFile = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+
+local cfg = {
+    autoBuild = false,
+    autoUpgrade = true,
+    keepCash = 0,   -- never spend below this
+    speed = 0.35,   -- seconds between placements
+}
+
+local function saveConfig()
+    if not canFile then return end
+    pcall(function()
+        if typeof(makefolder) == "function" and typeof(isfolder) == "function" and not isfolder("VeltrixHub") then makefolder("VeltrixHub") end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+    end)
+end
+
+if canFile then
+    pcall(function()
+        if isfile(CONFIG_FILE) then
+            local saved = HttpService:JSONDecode(readfile(CONFIG_FILE))
+            for k, v in pairs(saved) do
+                if cfg[k] ~= nil and type(v) == type(cfg[k]) then cfg[k] = v end
+            end
+        end
+    end)
+end
+
+--==================================================================
+-- park info
+--==================================================================
+local function money()
+    local ok, v = pcall(function() return lp.leaderstats.Money.Value end)
+    return ok and v or 0
+end
+
+local function myPlot()
+    local id = lp:GetAttribute("PlotId")
+    local plots = workspace:FindFirstChild("Plots")
+    return id and plots and plots:FindFirstChild("Plot" .. tostring(id)), id
+end
+
+local function parkLevel()
+    local plot = myPlot()
+    return (plot and plot:GetAttribute("ParkLevel")) or lp:GetAttribute("ParkLevel") or 1
+end
+
+local function unlocked(item)
+    local t = Templates and Templates:FindFirstChild(item)
+    if not t then return false end
+    if t:GetAttribute("Event") then return false end
+    return (t:GetAttribute("UnlockLevel") or 1) <= parkLevel()
+end
+
+local function priceOf(item)
+    local t = Templates and Templates:FindFirstChild(item)
+    return (t and t:GetAttribute("Price")) or math.huge
+end
+
+-- the plot's buildable cells, from the game's own bounds check
+local boundsCache = {}
+local function bounds()
+    local plot = myPlot()
+    local size = plot and plot:GetAttribute("ParkSize")
+    if not size or not BuildConfig then return nil end
+    local c = boundsCache[size]
+    if c then return c[1], c[2], c[3], c[4] end
+    local x0, x1, z0, z1 = math.huge, -math.huge, math.huge, -math.huge
+    for x = -20, 220 do
+        for z = -40, 200 do
+            if BuildConfig.inBounds(size, x, z, 1, 1, 0) then
+                if x < x0 then x0 = x end
+                if x > x1 then x1 = x end
+                if z < z0 then z0 = z end
+                if z > z1 then z1 = z end
+            end
+        end
+    end
+    if x0 == math.huge then return nil end
+    boundsCache[size] = { x0, x1, z0, z1 }
+    return x0, x1, z0, z1
+end
+
+-- the entrance column: the main entrance's cell
+local function entranceX(x0, x1)
+    local plot, id = myPlot()
+    local ok, cx = pcall(function()
+        local x = BuildConfig.worldToCell(id, plot.MainEntrance:GetPivot().Position, 1, 1, 0)
+        return x
+    end)
+    if ok and cx and cx >= x0 and cx <= x1 then return cx end
+    return math.floor((x0 + x1) / 2)
+end
+
+local function occupied()
+    local set = {}
+    local plot = myPlot()
+    if not plot or not plot:FindFirstChild("Builds") then return set end
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        local gx, gz = b:GetAttribute("GX"), b:GetAttribute("GZ")
+        if gx and gz then
+            local w, d = b:GetAttribute("W") or 1, b:GetAttribute("D") or 1
+            local rot = b:GetAttribute("Rot") or 0
+            if rot % 2 == 1 then w, d = d, w end
+            for x = gx, gx + w - 1 do
+                for z = gz, gz + d - 1 do set[x .. "," .. z] = true end
+            end
+        end
+    end
+    return set
+end
+
+--==================================================================
+-- the plan: a full park laid out on the current plot, money-makers first
+--==================================================================
+local function makePlan()
+    local x0, x1, z0, z1 = bounds()
+    if not x0 then return {} end
+    local cx = entranceX(x0, x1)
+    local plan, seen = {}, {}
+    local function add(tier, item, x, z, rot)
+        if x < x0 or x > x1 or z < z0 or z > z1 then return end
+        local key = x .. "," .. z
+        if seen[key] then return end
+        seen[key] = true
+        table.insert(plan, { tier = tier, item = item, x = x, z = z, rot = rot or 0, n = #plan })
+    end
+
+    local leftWalk, rightWalk = x0 + 6, x1 - 6
+    local backWalk = z1 - 2
+    local poolZ0, poolZ1 = z0 + 3, math.min(z0 + 10, backWalk - 6)
+
+    -- 1: money makers beside the walkways
+    add(1, "VendingMachine", cx - 3, z0 + 1, 0)
+    add(1, "VendingMachine", cx + 2, z0 + 1, 0)
+    add(1, "VendingMachine", leftWalk + 1, poolZ0 + 1, 1)
+    add(1, "VendingMachine", rightWalk - 1, poolZ0 + 1, 3)
+    add(1, "VendingMachine", leftWalk + 1, poolZ1 - 1, 1)
+    add(1, "VendingMachine", rightWalk - 1, poolZ1 - 1, 3)
+
+    -- 2: walkways (front promenade, boardwalks, back walkway)
+    for x = x0 + 2, x1 - 2 do add(2, "StonePath", x, z0) end
+    for z = z0 + 1, backWalk do add(2, "WoodPath", leftWalk, z) end
+    for z = z0 + 1, backWalk do add(2, "WoodPath", rightWalk, z) end
+    for x = leftWalk + 1, rightWalk - 1 do add(2, "StonePath", x, backWalk) end
+
+    -- 3: left and right pools
+    for x = x0 + 1, x0 + 4 do for z = poolZ0, poolZ1 do add(3, "PoolTile", x, z) end end
+    for x = x1 - 4, x1 - 1 do for z = poolZ0, poolZ1 do add(3, "PoolTile", x, z) end end
+
+    -- 4: benches between the pools and the boardwalks
+    for z = poolZ0 + 2, poolZ1 - 2, 2 do
+        add(4, "Bench", x0 + 5, z, 3)
+        add(4, "Bench", x1 - 5, z, 1)
+    end
+
+    -- 5: tree and flower border
+    for z = z0 + 1, z1 do
+        local item = (z % 2 == 0) and "Tree" or "FlowerPot"
+        add(5, item, x0, z)
+        add(5, item, x1, z)
+    end
+    for x = x0 + 1, x1 - 1 do add(5, (x % 2 == 0) and "Tree" or "FlowerPot", x, z1) end
+
+    -- 6: back pool along the back walkway
+    for x = leftWalk + 2, rightWalk - 2 do
+        for z = backWalk - 4, backWalk - 2 do add(6, "PoolTile", x, z) end
+    end
+    for x = leftWalk + 2, rightWalk - 2, 3 do add(6, "Bench", x, backWalk + 1, 2) end
+
+    -- 7: unlockable extras (only placed once your park level allows them)
+    add(7, "SunLounger", x0 + 5, poolZ0, 3)
+    add(7, "SunLounger", x1 - 5, poolZ0, 1)
+    add(7, "SunLounger", x0 + 5, poolZ1, 3)
+    add(7, "SunLounger", x1 - 5, poolZ1, 1)
+    add(7, "BigBush", leftWalk + 2, z0 + 1)
+    add(7, "BigBush", rightWalk - 3, z0 + 1)
+    add(7, "Fountain", cx - 1, math.floor((poolZ1 + backWalk) / 2) - 1)
+    add(7, "DivingTower", leftWalk + 2, backWalk - 7, 0)
+    add(7, "PalmTree", x0 + 1, poolZ1 + 1)
+    add(7, "PalmTree", x1 - 1, poolZ1 + 1)
+    add(7, "PalmTree", x0 + 4, poolZ1 + 1)
+    add(7, "PalmTree", x1 - 4, poolZ1 + 1)
+    add(7, "Fountain", cx + 4, math.floor((poolZ1 + backWalk) / 2) - 1)
+
+    table.sort(plan, function(a, b)
+        if a.tier ~= b.tier then return a.tier < b.tier end
+        return a.n < b.n
+    end)
+    return plan
+end
+
+--==================================================================
+-- building
+--==================================================================
+local status = "Ready"
+local statusPara
+local placed, skipped = 0, {}
+
+local function setStatus(text)
+    status = text
+    if statusPara then pcall(function() statusPara:SetDesc(text) end) end
+end
+
+local function place(step)
+    local ok, a, b = pcall(function()
+        return Remotes.PlaceItem:InvokeServer(step.item, step.x, step.z, step.rot, 0, nil, nil)
+    end)
+    if not ok then return false, tostring(a) end
+    return a and true or false, b
+end
+
+local function tryUpgrade()
+    if not BuildConfig then return false end
+    local nextLevel = BuildConfig.PARK_LEVELS[parkLevel() + 1]
+    if not nextLevel or money() - cfg.keepCash < nextLevel.price then return false end
+    local ok, res, msg = pcall(function() return Remotes.UpgradePark:InvokeServer() end)
+    if ok and res then
+        notify("Park upgraded to level " .. tostring(parkLevel()) .. " - laying out the bigger plot")
+        skipped = {}
+        return true
+    end
+    return false, msg
+end
+
+local building = false
+local function buildLoop()
+    if building then return end
+    building = true
+    while alive and cfg.autoBuild do
+        if not lp:GetAttribute("PlotId") then
+            setStatus("Claim a plot first")
+            task.wait(2)
+        else
+            local plan = makePlan()
+            local occ = occupied()
+            local nextStep
+            local left = 0
+            for _, step in ipairs(plan) do
+                local key = step.item .. "@" .. step.x .. "," .. step.z
+                if not occ[step.x .. "," .. step.z] and not skipped[key] and unlocked(step.item) then
+                    left += 1
+                    if not nextStep then nextStep = step end
+                end
+            end
+
+            if not nextStep then
+                if cfg.autoUpgrade and tryUpgrade() then
+                    task.wait(2)
+                else
+                    setStatus(("Plan done (%d placed). Waiting for the next park level."):format(placed))
+                    task.wait(3)
+                end
+            elseif money() - cfg.keepCash < priceOf(nextStep.item) then
+                setStatus(("Saving up for %s ($%d) - %d left in the plan"):format(nextStep.item, priceOf(nextStep.item), left))
+                task.wait(1.5)
+            else
+                local ok, msg = place(nextStep)
+                if ok then
+                    placed += 1
+                    setStatus(("Placed %s at %d,%d - %d left"):format(nextStep.item, nextStep.x, nextStep.z, left - 1))
+                else
+                    local m = tostring(msg or "")
+                    if m:lower():find("money") then
+                        task.wait(1.5)
+                    else
+                        skipped[nextStep.item .. "@" .. nextStep.x .. "," .. nextStep.z] = true
+                    end
+                end
+                task.wait(cfg.speed)
+            end
+        end
+    end
+    building = false
+    setStatus(("Stopped. %d placed this session."):format(placed))
+end
+
+local function previewCount()
+    local plan = makePlan()
+    local occ = occupied()
+    local count, cost, locked = 0, 0, 0
+    for _, step in ipairs(plan) do
+        if not occ[step.x .. "," .. step.z] then
+            if unlocked(step.item) then
+                count += 1
+                cost += priceOf(step.item)
+            else
+                locked += 1
+            end
+        end
+    end
+    return count, cost, locked
+end
+
+--==================================================================
+-- UI (WindUI)
+--==================================================================
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+WindUIRef = WindUI
+
+local Window = WindUI:CreateWindow({
+    Title = "Veltrix Hub",
+    Author = "WaterPark | by ZVLQRXS",
+    Icon = "waves",
+    Folder = "VeltrixHub",
+    Size = UDim2.fromOffset(540, 400),
+    Theme = "Rose",
+    Transparent = true,
+    SideBarWidth = 160,
+    ToggleKey = Enum.KeyCode.RightShift,
+    User = { Enabled = false },
+    OpenButton = {
+        Title = "Veltrix",
+        Enabled = true,
+        Draggable = true,
+        CornerRadius = UDim.new(1, 0),
+        StrokeThickness = 2,
+        Color = ColorSequence.new(Color3.fromRGB(236, 72, 153), Color3.fromRGB(124, 77, 255)),
+    },
+})
+Window:Tag({ Title = "V1.0", Icon = "cloud", Color = Color3.fromRGB(34, 197, 94) })
+
+local TBuild = Window:Tab({ Title = "Build", Icon = "hammer" })
+statusPara = TBuild:Paragraph({ Title = "Status", Desc = status })
+
+TBuild:Toggle({
+    Title = "Auto Build Park",
+    Desc = "Builds the whole park in order and keeps going as money comes in. Normal prices.",
+    Value = cfg.autoBuild,
+    Callback = function(v)
+        cfg.autoBuild = v
+        saveConfig()
+        if v then task.spawn(buildLoop) end
+    end,
+})
+TBuild:Toggle({
+    Title = "Auto Upgrade Park",
+    Desc = "When the plan is done, buy the next park level and build out the bigger plot.",
+    Value = cfg.autoUpgrade,
+    Callback = function(v) cfg.autoUpgrade = v; saveConfig() end,
+})
+TBuild:Slider({
+    Title = "Keep Cash",
+    Desc = "Never spend below this much money.",
+    Step = 100,
+    Value = { Min = 0, Max = 50000, Default = cfg.keepCash },
+    Callback = function(v) v = tonumber(v); if v then cfg.keepCash = v; saveConfig() end end,
+})
+TBuild:Button({
+    Title = "Plan Preview",
+    Desc = "How many pieces are left and what they cost.",
+    Icon = "list",
+    Callback = function()
+        task.spawn(function()
+            local count, cost, locked = previewCount()
+            notify(("%d pieces left, about $%d. %d more unlock at higher park levels."):format(count, cost, locked))
+        end)
+    end,
+})
+
+local TMisc = Window:Tab({ Title = "Misc", Icon = "settings" })
+TMisc:Button({
+    Title = "Copy Discord",
+    Desc = DISCORD_INVITE,
+    Icon = "link",
+    Callback = function()
+        if setclipboard then pcall(setclipboard, DISCORD_INVITE) end
+        notify("Discord invite copied")
+    end,
+})
+TMisc:Button({
+    Title = "Unload",
+    Desc = "Stops building and closes the menu.",
+    Icon = "power",
+    Callback = function()
+        if env.VeltrixWaterPark then env.VeltrixWaterPark.Destroy() end
+    end,
+})
+
+if cfg.autoBuild then task.spawn(buildLoop) end
+
+env.VeltrixWaterPark = {
+    cfg = cfg,
+    makePlan = makePlan,
+    previewCount = previewCount,
+    start = function() cfg.autoBuild = true; saveConfig(); task.spawn(buildLoop) end,
+    stop = function() cfg.autoBuild = false; saveConfig() end,
+    status = function() return status end,
+    Destroy = function()
+        alive = false
+        cfg.autoBuild = false
+        pcall(function() Window:Destroy() end)
+        env.VeltrixWaterPark = nil
+    end,
+}
+
+notify("WaterPark loaded - turn on Auto Build Park")
