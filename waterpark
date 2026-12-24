@@ -379,7 +379,14 @@ local function slideStep(pr)
     -- the slide itself
     local path = slidePath(start)
     local last = path[#path]
-    if last and (last.k == "W" or last.k == "X") then return "done" end
+    if last and last.k == "W" then return "done" end
+    if last and last.k == "X" then
+        -- the game capped it with an open end (water pours onto the grass): swap it for a stop
+        if money() - cfg.keepCash < STOP_COST then return "wait" end
+        if not inv(R.SlideAction, "undo", start) then deadSlides[key] = true; return "skip" end
+        task.wait(0.4)
+        return inv(R.SlideAction, "add", start, STOP) and "working" or "wait"
+    end
     local piece = pr.pieces[#path + 1] or STOP
     -- only add pieces when the whole rest of the slide is affordable, so a slide is
     -- never left hanging open (water pouring onto the grass) while money comes in
