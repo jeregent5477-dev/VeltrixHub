@@ -22,11 +22,6 @@ local lp = Players.LocalPlayer
 
 local alive = true
 local conns = {}
-local function bind(sig, fn)
-    local c = sig:Connect(fn)
-    table.insert(conns, c)
-    return c
-end
 
 -------------------------------------------------------------------- config
 local CFG_FILE = "VeltrixHub/GlassBridge.json"
@@ -268,6 +263,8 @@ end)
 env.VeltrixGlassBridge = {
     cfg = cfg,
     status = function() return status end,
+    setFarm = function(v) cfg.farm = v; saveConfig(); if v then task.spawn(farmLoop) end end,
+    setEsp = function(v) cfg.esp = v; saveConfig(); if v then paintAll() else unpaintAll() end end,
     Destroy = function()
         alive = false
         cfg.farm = false
