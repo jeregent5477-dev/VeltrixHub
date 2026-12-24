@@ -16,6 +16,9 @@
       and a diving tower as soon as your park level unlocks them
     - Auto Upgrade: buys the next park level when the plan is done and you can afford it,
       then lays out the bigger plot
+    - Slides + towers: steel towers with stairs and a body slide on top, built piece by piece
+      (4 slides once the plot is big enough); diving boards at every pool
+    - Benches, loungers and vending machines turn to face the pools / walkways
     - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
       and your offline cash
 ]]
@@ -62,6 +65,7 @@ local cfg = {
     autoBuild = true,
     autoUpgrade = true,
     autoClaim = true,   -- codes, daily reward, playtime rewards, offline cash
+    slides = true,      -- towers + water slides
     keepCash = 0,   -- never spend below this
     speed = 0.35,   -- seconds between placements
     v2 = false,
@@ -193,8 +197,9 @@ local function makePlan()
     local poolZ0, poolZ1 = z0 + 3, math.min(z0 + 10, backWalk - 6)
 
     -- 1: money makers beside the walkways
-    add(1, "VendingMachine", cx - 3, z0 + 1, 0)
-    add(1, "VendingMachine", cx + 2, z0 + 1, 0)
+    -- rot: 0 faces +z (into the park), 1 faces -x, 2 faces -z (the entrance), 3 faces +x
+    add(1, "VendingMachine", cx - 3, z0 + 1, 2)
+    add(1, "VendingMachine", cx + 2, z0 + 1, 2)
     add(1, "VendingMachine", leftWalk + 1, poolZ0 + 1, 1)
     add(1, "VendingMachine", rightWalk - 1, poolZ0 + 1, 3)
     add(1, "VendingMachine", leftWalk + 1, poolZ1 - 1, 1)
@@ -212,9 +217,15 @@ local function makePlan()
 
     -- 4: benches between the pools and the boardwalks
     for z = poolZ0 + 2, poolZ1 - 2, 2 do
-        add(4, "Bench", x0 + 5, z, 3)
-        add(4, "Bench", x1 - 5, z, 1)
+        add(4, "Bench", x0 + 5, z, 1)
+        add(4, "Bench", x1 - 5, z, 3)
     end
+
+    -- diving boards at the pool edges, facing the water
+    add(4, "DivingBoard", x0 + 5, poolZ0 + 1, 1)
+    add(4, "DivingBoard", x1 - 5, poolZ0 + 1, 3)
+    add(4, "DivingBoard", x0 + 5, poolZ1 - 1, 1)
+    add(4, "DivingBoard", x1 - 5, poolZ1 - 1, 3)
 
     -- 5: tree and flower border
     for z = z0 + 1, z1 do
@@ -231,10 +242,10 @@ local function makePlan()
     for x = leftWalk + 2, rightWalk - 2, 3 do add(6, "Bench", x, backWalk + 1, 2) end
 
     -- 7: unlockable extras (only placed once your park level allows them)
-    add(7, "SunLounger", x0 + 5, poolZ0, 3)
-    add(7, "SunLounger", x1 - 5, poolZ0, 1)
-    add(7, "SunLounger", x0 + 5, poolZ1, 3)
-    add(7, "SunLounger", x1 - 5, poolZ1, 1)
+    add(7, "SunLounger", x0 + 5, poolZ0, 1)
+    add(7, "SunLounger", x1 - 5, poolZ0, 3)
+    add(7, "SunLounger", x0 + 5, poolZ1, 1)
+    add(7, "SunLounger", x1 - 5, poolZ1, 3)
     add(7, "BigBush", leftWalk + 2, z0 + 1)
     add(7, "BigBush", rightWalk - 3, z0 + 1)
     add(7, "Fountain", cx - 1, math.floor((poolZ1 + backWalk) / 2) - 1)
@@ -250,6 +261,137 @@ local function makePlan()
         return a.n < b.n
     end)
     return plan
+end
+
+--==================================================================
+-- slides: towers of steel platforms, stairs, a slide start on top, then the slide
+-- piece by piece through the game's own SlideAction (the same calls the slide builder makes)
+--==================================================================
+local STRAIGHT = { k = "S", n = 20, d = 2, o = true }
+local function turn(t) return { k = "T", n = 20, t = t, d = 2, o = true } end
+local STOP = { k = "W", n = 15 }
+
+local function slideProjects()
+    local x0, x1, z0, z1 = bounds()
+    if not x0 then return {} end
+    local list = {}
+    -- left tower: stairs on its left, slide runs into the park and curls out
+    table.insert(list, {
+        x = x0 + 9, z = z0 + 8, h = 2, rot = 0,
+        stairs = { x0 + 7, z0 + 8, 3 },
+        pieces = { STRAIGHT, STRAIGHT, turn(60), turn(-60), STOP },
+    })
+    -- right tower: mirror of the left
+    table.insert(list, {
+        x = x1 - 9, z = z0 + 8, h = 2, rot = 0,
+        stairs = { x1 - 8, z0 + 8, 1 },
+        pieces = { STRAIGHT, STRAIGHT, turn(-60), turn(60), STOP },
+    })
+    -- bigger plots get two tall towers at the back corners, sliding toward the front
+    if x1 - x0 >= 40 then
+        table.insert(list, {
+            x = x0 + 9, z = z1 - 8, h = 3, rot = 2,
+            stairs = { x0 + 7, z1 - 8, 3 },
+            pieces = { STRAIGHT, turn(60), turn(-60), STRAIGHT, turn(-60), turn(60), STOP },
+        })
+        table.insert(list, {
+            x = x1 - 9, z = z1 - 8, h = 3, rot = 2,
+            stairs = { x1 - 8, z1 - 8, 1 },
+            pieces = { STRAIGHT, turn(-60), turn(60), STRAIGHT, turn(60), turn(-60), STOP },
+        })
+    end
+    return list
+end
+
+local function findBuild(name, x, z, level)
+    local plot = myPlot()
+    if not plot or not plot:FindFirstChild("Builds") then return nil end
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        if b.Name == name and b:GetAttribute("GX") == x and b:GetAttribute("GZ") == z
+            and (level == nil or (b:GetAttribute("Level") or 0) == level) then
+            return b
+        end
+    end
+    return nil
+end
+
+local function slidePath(start)
+    local raw = start:GetAttribute("SlidePath")
+    if type(raw) ~= "string" or raw == "" then return {} end
+    local ok, t = pcall(HttpService.JSONDecode, HttpService, raw)
+    return (ok and type(t) == "table") and t or {}
+end
+
+local deadSlides = {}
+
+-- returns: "done" | "wait" (money) | "skip" | "working"
+local function slideStep(pr)
+    local key = pr.x .. "," .. pr.z
+    if deadSlides[key] then return "done" end
+    local R = Remotes
+    local function placeItem(item, x, z, rot, level)
+        local ok, a, b = pcall(function() return R.PlaceItem:InvokeServer(item, x, z, rot, 0, nil, level) end)
+        if ok and a then return "working" end
+        if tostring(b or a):lower():find("money") then return "wait" end
+        return "skip", tostring(b or a)
+    end
+    -- tower
+    for level = 0, pr.h - 1 do
+        if not findBuild("SteelPlatform", pr.x, pr.z, level) then
+            local r = placeItem("SteelPlatform", pr.x, pr.z, 0, level > 0 and level or nil)
+            if r == "skip" then deadSlides[key] = true end
+            return r
+        end
+    end
+    -- stairs up to the deck
+    if pr.stairs and not findBuild("Stairs", pr.stairs[1], pr.stairs[2]) and not deadSlides[key .. "s"] then
+        local r = placeItem("Stairs", pr.stairs[1], pr.stairs[2], pr.stairs[3], nil)
+        if r == "skip" then deadSlides[key .. "s"] = true; return "working" end
+        return r
+    end
+    -- slide start on top
+    local start = findBuild("BodySlideStart", pr.x, pr.z)
+    if not start then
+        local r = placeItem("BodySlideStart", pr.x, pr.z, pr.rot, pr.h)
+        if r == "skip" then deadSlides[key] = true end
+        return r
+    end
+    -- the slide itself
+    local path = slidePath(start)
+    local last = path[#path]
+    if last and (last.k == "W" or last.k == "X") then return "done" end
+    local piece = pr.pieces[#path + 1] or STOP
+    local ok, a, b = pcall(function() return R.SlideAction:InvokeServer("add", start, piece) end)
+    if ok and a then return "working" end
+    local msg = tostring(b or a)
+    if msg:lower():find("money") then return "wait" end
+    if piece.k ~= "W" then
+        -- the next piece doesn't fit: close the slide with a stop here
+        local ok2, a2, b2 = pcall(function() return R.SlideAction:InvokeServer("add", start, STOP) end)
+        if ok2 and a2 then return "working" end
+        if tostring(b2 or a2):lower():find("money") then return "wait" end
+    end
+    deadSlides[key] = true
+    return "skip"
+end
+
+-- turn already-built plan items to face the way the plan says (the game's own move action)
+local rotFixed = {}
+local function fixRotations(plan)
+    local plot = myPlot()
+    if not plot or not plot:FindFirstChild("Builds") then return end
+    local want = {}
+    for _, step in ipairs(plan) do want[step.item .. "@" .. step.x .. "," .. step.z] = step.rot end
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        local gx, gz = b:GetAttribute("GX"), b:GetAttribute("GZ")
+        local k = gx and (b.Name .. "@" .. gx .. "," .. gz)
+        local rot = k and want[k]
+        if rot and (b:GetAttribute("Rot") or 0) ~= rot and not rotFixed[k] and (b.Name == "Bench" or b.Name == "VendingMachine" or b.Name == "SunLounger") then
+            rotFixed[k] = true
+            pcall(function() Remotes.BuildAction:InvokeServer("move", b, { gx, gz, rot, nil }) end)
+            task.wait(cfg.speed)
+        end
+    end
 end
 
 --==================================================================
@@ -295,6 +437,7 @@ local function buildLoop()
             task.wait(2)
         else
             local plan = makePlan()
+            fixRotations(plan)
             local occ = occupied()
             local nextStep
             local left = 0
@@ -306,7 +449,25 @@ local function buildLoop()
                 end
             end
 
-            if not nextStep then
+            -- slides go in once the money makers, walkways and pools are down
+            local slideState
+            if cfg.slides and (not nextStep or nextStep.tier >= 4) then
+                for _, pr in ipairs(slideProjects()) do
+                    local r = slideStep(pr)
+                    if r ~= "done" then slideState = r; break end
+                end
+            end
+
+            if slideState == "working" then
+                placed += 1
+                setStatus(("Building slides and towers - %d placed"):format(placed))
+                task.wait(cfg.speed + 0.3)
+            elseif slideState == "wait" then
+                setStatus("Saving up for the next slide piece")
+                task.wait(2)
+            elseif slideState == "skip" then
+                task.wait(cfg.speed)
+            elseif not nextStep then
                 if cfg.autoUpgrade and tryUpgrade() then
                     task.wait(2)
                 else
@@ -438,6 +599,12 @@ TBuild:Toggle({
         saveConfig()
         if v then task.spawn(buildLoop) end
     end,
+})
+TBuild:Toggle({
+    Title = "Build Slides + Towers",
+    Desc = "Steel towers with stairs, a body slide on top and the slide built piece by piece.",
+    Value = cfg.slides,
+    Callback = function(v) cfg.slides = v; saveConfig() end,
 })
 TBuild:Toggle({
     Title = "Auto Claim Free Stuff",
