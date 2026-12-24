@@ -21,9 +21,11 @@
     - Benches, loungers and vending machines turn to face the pools / walkways
     - Slides are only extended when the rest of the slide is affordable, so they never hang open
     - "V" button in the top bar reopens the menu any time (drag it anywhere)
-    - Never Stop Building: once the plan is done it keeps filling every free spot as money
-      comes in (every $1k by default), uses free pool tiles, and once the plot is full it
-      saves up and upgrades the park to get more land
+    - Never Stop Building: once the plan is done it keeps decorating as money comes in
+      (every $1k by default) with a real layout: loungers facing every pool, tree + flower
+      avenues along every walkway, shops along the boardwalks, garden centrepieces (fountain /
+      big bush) in open lawn; stray pieces get moved into the layout, nothing in slide pools;
+      uses free pool tiles; once the plot is full it saves up and upgrades for more land
     - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
       and your offline cash
 ]]
@@ -474,37 +476,161 @@ end
 -- use free pool tiles / free paths, and only save up once the plot is full
 --==================================================================
 local fillSkip = {}
-local FILL_ITEMS = {
-    -- item, weight (how often), max count (nil = no cap)
-    { "PalmTree", 4 }, { "SakuraTree", 2 }, { "PineTree", 3 }, { "Tree", 5 },
-    { "BigBush", 2 }, { "RoundBush", 3 }, { "FlowerPot", 4 }, { "TallGrass", 2 },
-    { "ParasolLounger", 3 }, { "SunLounger", 3 }, { "BeachChair", 3 }, { "Bench", 3 },
-    { "VendingMachine", 3, 14 }, { "AccessoryMachine", 2, 6 },
-    { "Fountain", 1, 4 }, { "CrystalCluster", 1 }, { "RockPile", 1 }, { "GrassyRock", 1 }, { "SmallRocks", 1 },
-}
 
-local function countOf(name)
-    local plot = myPlot()
-    local n = 0
-    if plot and plot:FindFirstChild("Builds") then
-        for _, b in ipairs(plot.Builds:GetChildren()) do if b.Name == name then n += 1 end end
+-- what each kind of slot can hold, best first (the best one your park level unlocks is used)
+local SLOT_ITEMS = {
+    tree = { "SakuraTree", "PalmTree", "PineTree", "Tree" },
+    flower = { "RoundBush", "FlowerPot" },
+    lounge = { "ParasolLounger", "SunLounger", "BeachChair", "Bench" },
+    shop = { "AccessoryMachine", "VendingMachine" },
+    center = { "Fountain", "BigBush" },
+}
+local CATEGORY = {}
+for cat, list in pairs(SLOT_ITEMS) do for _, n in ipairs(list) do CATEGORY[n] = cat end end
+for _, n in ipairs({ "TallGrass", "SmallRocks", "GrassyRock", "RockPile", "CrystalCluster" }) do CATEGORY[n] = "flower" end
+
+local PATHS = { StonePath = true, WoodPath = true, SandPath = true, TilePath = true, BrickPath = true, FlowerLawn = false }
+
+local function bestFor(cat)
+    for _, n in ipairs(SLOT_ITEMS[cat]) do
+        if unlocked(n) then return n end
     end
-    return n
+    return nil
+end
+
+-- cells under / around the slides (their tubes and splash pools aren't in the build grid)
+local slideCache, slideCacheAt = nil, 0
+local function slideCells()
+    if slideCache and os.clock() - slideCacheAt < 20 then return slideCache end
+    local set = {}
+    slideCache, slideCacheAt = set, os.clock()
+    local plot, id = myPlot()
+    if not plot or not BuildConfig then return set end
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        if b:GetAttribute("Slide") or b.Name:find("SlideStart") then
+            for _, p in ipairs(b:GetDescendants()) do
+                if p:IsA("BasePart") and p.Transparency < 1 then
+                    local cf, sz = p.CFrame, p.Size
+                    for _, dx in ipairs({ -0.5, 0, 0.5 }) do
+                        for _, dz in ipairs({ -0.5, 0, 0.5 }) do
+                            local ok, x, z = pcall(BuildConfig.worldToCell, id, cf:PointToWorldSpace(Vector3.new(sz.X * dx, 0, sz.Z * dz)), 1, 1, 0)
+                            if ok and x then
+                                set[x .. "," .. z] = true
+                                -- the splash pool at the end is low and wide: keep a ring clear around low parts
+                                if p.Position.Y < 8 then
+                                    for ox = -1, 1 do for oz = -1, 1 do set[(x + ox) .. "," .. (z + oz)] = true end end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return set
+end
+
+-- the decor layout: loungers facing every pool, tree-and-flower avenues along every
+-- walkway, a few shops along the boardwalks, and garden centrepieces in open lawn
+local function decorSlots(plan)
+    local x0, x1, z0, z1 = bounds()
+    if not x0 then return {} end
+    local plot = myPlot()
+    local kind = {}  -- cell -> build name (ground level)
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        local gx, gz = b:GetAttribute("GX"), b:GetAttribute("GZ")
+        if gx and (b:GetAttribute("Level") or 0) == 0 then
+            local w, d = b:GetAttribute("W") or 1, b:GetAttribute("D") or 1
+            if (b:GetAttribute("Rot") or 0) % 2 == 1 then w, d = d, w end
+            for x = gx, gx + w - 1 do for z = gz, gz + d - 1 do kind[x .. "," .. z] = b.Name end end
+        end
+    end
+    local blocked = {}
+    for k in pairs(slideCells()) do blocked[k] = true end
+    for _, st in ipairs(plan) do blocked[st.x .. "," .. st.z] = true end
+    -- keep stairs and tower feet walkable
+    for k, n in pairs(kind) do
+        if n == "Stairs" or n == "SteelPlatform" then
+            local x, z = k:match("(-?%d+),(-?%d+)")
+            x, z = tonumber(x), tonumber(z)
+            for ox = -1, 1 do for oz = -1, 1 do blocked[(x + ox) .. "," .. (z + oz)] = true end end
+        end
+    end
+
+    local function isPool(x, z) return kind[x .. "," .. z] == "PoolTile" end
+    local function isPath(x, z) return PATHS[kind[x .. "," .. z] or ""] == true end
+    local function open(x, z)
+        local k = x .. "," .. z
+        return x >= x0 and x <= x1 and z >= z0 and z <= z1 and not blocked[k] and not fillSkip[k]
+    end
+
+    local slots, used = {}, {}
+    local function slot(cat, x, z, rot, size)
+        size = size or 1
+        for ox = 0, size - 1 do for oz = 0, size - 1 do
+            local k = (x + ox) .. "," .. (z + oz)
+            if used[k] or not open(x + ox, z + oz) then return end
+        end end
+        for ox = 0, size - 1 do for oz = 0, size - 1 do used[(x + ox) .. "," .. (z + oz)] = true end end
+        table.insert(slots, { cat = cat, x = x, z = z, rot = rot or 0 })
+    end
+
+    local DIRS = { { 1, 0, 3 }, { -1, 0, 1 }, { 0, 1, 0 }, { 0, -1, 2 } } -- dx, dz, rot facing that way
+
+    -- 1) loungers around the pools, facing the water (leave a gap next to walkways for access)
+    for z = z0, z1 do for x = x0, x1 do
+        for _, d in ipairs(DIRS) do
+            if isPool(x + d[1], z + d[2]) and not isPool(x, z) then
+                local nearPath = isPath(x + 1, z) or isPath(x - 1, z) or isPath(x, z + 1) or isPath(x, z - 1)
+                if not nearPath and (x + z) % 2 == 0 then slot("lounge", x, z, d[3]) end
+                break
+            end
+        end
+    end end
+
+    -- 2) avenues: trees every other cell along the walkways, flowers in between, a shop now and then
+    local along = 0
+    for z = z0, z1 do for x = x0, x1 do
+        if not isPath(x, z) and not isPool(x, z) then
+            for _, d in ipairs(DIRS) do
+                if isPath(x + d[1], z + d[2]) then
+                    along += 1
+                    if (x + z) % 2 == 0 then
+                        slot("tree", x, z, 0)
+                    elseif along % 9 == 0 then
+                        slot("shop", x, z, d[3])
+                    else
+                        slot("flower", x, z, 0)
+                    end
+                    break
+                end
+            end
+        end
+    end end
+
+    -- 3) gardens in open lawn: a 2x2 centrepiece with flowers round it
+    for z = z0 + 2, z1 - 3, 6 do for x = x0 + 2, x1 - 3, 6 do
+        local free = true
+        for ox = -1, 2 do for oz = -1, 2 do
+            if not open(x + ox, z + oz) or used[(x + ox) .. "," .. (z + oz)] or kind[(x + ox) .. "," .. (z + oz)] and CATEGORY[kind[(x + ox) .. "," .. (z + oz)]] == nil then free = false end
+        end end
+        if free then
+            slot("center", x, z, 0, 2)
+            for _, c in ipairs({ { -1, -1 }, { 2, -1 }, { -1, 2 }, { 2, 2 } }) do slot("flower", x + c[1], z + c[2], 0) end
+            for _, c in ipairs({ { 0, -1 }, { 1, 2 }, { -1, 1 }, { 2, 0 } }) do slot("tree", x + c[1], z + c[2], 0) end
+        end
+    end end
+
+    return slots, kind
 end
 
 local function fillStep(plan)
     if not cfg.keepFilling then return "off" end
-    local x0, x1, z0, z1 = bounds()
-    if not x0 then return "off" end
-    local occ = occupied()
-    local inPlan = {}
-    for _, st in ipairs(plan) do inPlan[st.x .. "," .. st.z] = true end
+    local slots, kind = decorSlots(plan)
+    if not slots then return "off" end
+    local plot = myPlot()
 
-    local function free(x, z)
-        local k = x .. "," .. z
-        return x >= x0 and x <= x1 and z >= z0 and z <= z1 and not occ[k] and not inPlan[k] and not fillSkip[k]
-    end
-    local function try(item, x, z, rot)
+    local function tryPlace(item, x, z, rot)
         local a, b = inv(Remotes.PlaceItem, item, x, z, rot or 0, 0, nil, nil)
         if a then return true end
         if not tostring(b):lower():find("money") and b ~= "timeout" then fillSkip[x .. "," .. z] = true end
@@ -513,56 +639,75 @@ local function fillStep(plan)
 
     -- free pool tiles: grow the pools you already have
     if (lp:GetAttribute("FreePools") or 0) > 0 then
-        local plot = myPlot()
         for _, b in ipairs(plot.Builds:GetChildren()) do
             if b.Name == "PoolTile" then
                 local x, z = b:GetAttribute("GX"), b:GetAttribute("GZ")
                 for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
-                    local nx, nz = x + d[1], z + d[2]
-                    if free(nx, nz) and try("PoolTile", nx, nz) then return "placed", "free pool tile" end
+                    local k = (x + d[1]) .. "," .. (z + d[2])
+                    if not kind[k] and not fillSkip[k] and tryPlace("PoolTile", x + d[1], z + d[2]) then return "placed", "free pool tile" end
                 end
             end
         end
     end
 
-    -- the rest needs money
-    local budget = money() - cfg.keepCash
-    if money() < cfg.fillAt then return "wait" end
-
-    -- collect free cells, spread out (every other cell so the park stays walkable)
-    local cells = {}
-    for x = x0 + 1, x1 - 1 do
-        for z = z0 + 1, z1 - 1 do
-            if (x + z) % 2 == 0 and free(x, z) then table.insert(cells, { x, z }) end
-        end
-    end
-    if #cells == 0 then return "full" end
-
-    -- pick an item we can afford, weighted toward the nicer ones
-    local choices, total = {}, 0
-    for _, e in ipairs(FILL_ITEMS) do
-        local name, w, cap = e[1], e[2], e[3]
-        if unlocked(name) and priceOf(name) <= budget and (not cap or countOf(name) < cap) then
-            local t = Templates:FindFirstChild(name)
-            if (t:GetAttribute("W") or 1) == 1 and (t:GetAttribute("D") or 1) == 1 then
-                -- pricier pieces are more appealing: weight them up when affordable
-                local ww = w * (1 + math.min(priceOf(name), budget) / 500)
-                table.insert(choices, { name, ww })
-                total += ww
+    -- tidy up: anything decorative that's off the layout (old random picks, or stuff in a
+    -- slide's splash pool) gets moved into an empty slot of its kind
+    local slotAt = {}
+    for _, sl in ipairs(slots) do slotAt[sl.x .. "," .. sl.z] = sl end
+    local blocked = slideCells()
+    for _, b in ipairs(plot.Builds:GetChildren()) do
+        local cat = CATEGORY[b.Name]
+        local gx, gz = b:GetAttribute("GX"), b:GetAttribute("GZ")
+        if cat and gx and (b:GetAttribute("Level") or 0) == 0 then
+            local k = gx .. "," .. gz
+            local planned = false
+            for _, st in ipairs(plan) do if st.x == gx and st.z == gz then planned = true break end end
+            local onSlot = slotAt[k] and (slotAt[k].cat == cat or (cat == "flower" and slotAt[k].cat == "flower"))
+            if not planned and (blocked[k] or not onSlot) and not fillSkip["mv" .. k] then
+                for _, sl in ipairs(slots) do
+                    local sk = sl.x .. "," .. sl.z
+                    if sl.cat == cat and not kind[sk] then
+                        fillSkip["mv" .. k] = true
+                        if inv(Remotes.BuildAction, "move", b, { sl.x, sl.z, sl.rot, nil }) then
+                            return "placed", "moved " .. b.Name .. " into the layout"
+                        end
+                        break
+                    end
+                end
             end
         end
     end
-    if total == 0 then return "wait" end
-    local r = math.random() * total
-    local item = choices[1][1]
-    for _, c in ipairs(choices) do
-        r -= c[2]
-        if r <= 0 then item = c[1] break end
-    end
 
-    local cell = cells[math.random(1, #cells)]
-    if try(item, cell[1], cell[2], math.random(0, 3)) then return "placed", item end
-    return "wait"
+    -- new pieces need money
+    if money() < cfg.fillAt then return "wait" end
+    local budget = money() - cfg.keepCash
+    local shopCount = 0
+    for _, b in ipairs(plot.Builds:GetChildren()) do if CATEGORY[b.Name] == "shop" then shopCount += 1 end end
+    local order = { "lounge", "tree", "flower", "shop", "center" }
+    local any = false
+    for _, cat in ipairs(order) do
+        local item = bestFor(cat)
+        if item and not (cat == "shop" and shopCount >= 14) then
+            for _, sl in ipairs(slots) do
+                if sl.cat == cat and not kind[sl.x .. "," .. sl.z] then
+                    any = true
+                    -- fall back to a cheaper piece of the same kind if the best one costs too much
+                    local pick = item
+                    if priceOf(pick) > budget then
+                        pick = nil
+                        for _, n in ipairs(SLOT_ITEMS[cat]) do
+                            if unlocked(n) and priceOf(n) <= budget then pick = n break end
+                        end
+                    end
+                    if pick then
+                        if tryPlace(pick, sl.x, sl.z, sl.rot) then return "placed", pick end
+                    end
+                    break
+                end
+            end
+        end
+    end
+    return any and "wait" or "full"
 end
 
 local building = false
@@ -770,7 +915,7 @@ TBuild:Toggle({
 })
 TBuild:Toggle({
     Title = "Never Stop Building",
-    Desc = "After the plan: keeps filling the park with trees, loungers, shops and more, and uses your free pool tiles.",
+    Desc = "After the plan: keeps decorating in a neat layout - loungers by the pools, tree avenues, gardens - as money comes in.",
     Value = cfg.keepFilling,
     Callback = function(v) cfg.keepFilling = v; saveConfig() end,
 })
