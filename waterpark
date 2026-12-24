@@ -26,6 +26,8 @@
       avenues along every walkway, shops along the boardwalks, garden centrepieces (fountain /
       big bush) in open lawn; stray pieces get moved into the layout, nothing in slide pools;
       uses free pool tiles; once the plot is full it saves up and upgrades for more land
+    - Minigames: auto joins every invite, votes Park Run + your park, skips the drive, and
+      plays Park Run for you (shortest line, dash on straights, jumps, gets back up)
     - Auto Claim: redeems the codes, claims the daily reward, every playtime reward as it unlocks
       and your offline cash
 ]]
@@ -91,6 +93,8 @@ local cfg = {
     slides = true,      -- towers + water slides
     keepFilling = true, -- after the plan: keep placing more as money comes in
     fillAt = 1000,      -- start filling once you have this much
+    autoJoin = true,    -- join every minigame invite, vote, skip the drive
+    autoPlay = true,    -- play Park Run for you
     keepCash = 0,   -- never spend below this
     speed = 0.35,   -- seconds between placements
     v2 = false,
@@ -854,6 +858,164 @@ task.spawn(function()
 end)
 
 --==================================================================
+-- minigames: auto join every invite, vote, and play Park Run for you
+--==================================================================
+local VIM = nil
+pcall(function() VIM = game:GetService("VirtualInputManager") end)
+local RunService = game:GetService("RunService")
+local mgConns = {}
+local mg = { mode = nil, route = nil, playing = false, lastDash = 0 }
+
+local function myChar()
+    local c = lp.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    local r = c and c:FindFirstChild("HumanoidRootPart")
+    return c, h, r
+end
+
+local function pressKey(key)
+    if not VIM then return false end
+    local ok = pcall(function()
+        VIM:SendKeyEvent(true, key, false, game)
+        task.wait(0.03)
+        VIM:SendKeyEvent(false, key, false, game)
+    end)
+    return ok
+end
+
+-- the game's own dash (Q): face where we're going first so it shoots us along the route
+local function dashToward(pos)
+    local _, h, r = myChar()
+    if not r or not h then return end
+    if os.clock() - mg.lastDash < 4.2 then return end
+    if lp:GetAttribute("Sliding") or lp:GetAttribute("Diving") then return end
+    local flat = Vector3.new(pos.X, r.Position.Y, pos.Z)
+    if (flat - r.Position).Magnitude < 1 then return end
+    r.CFrame = CFrame.lookAt(r.Position, flat)
+    pcall(function() workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, workspace.CurrentCamera.CFrame.Position + (flat - r.Position).Unit) end)
+    if pressKey(Enum.KeyCode.Q) then mg.lastDash = os.clock() end
+end
+
+-- index of the route point nearest to us, searching forward from where we were
+local function nearestAhead(pts, from, pos)
+    local best, bestD = from, math.huge
+    for i = math.max(1, from - 3), math.min(#pts, from + 60) do
+        local d = (pts[i] - pos).Magnitude
+        if d < bestD then best, bestD = i, d end
+    end
+    return best, bestD
+end
+
+local function playRun(route)
+    local pts = route and route.pts
+    if type(pts) ~= "table" or #pts < 2 then return end
+    local kinds = route.kinds or {}
+    mg.playing = true
+    local idx, lastProgress, lastIdx = 1, os.clock(), 1
+    local seen = {}
+    for _, k in pairs(kinds) do seen[tostring(k)] = true end
+    local list = {}
+    for k in pairs(seen) do table.insert(list, k) end
+    print("[Veltrix run] route", #pts, "points, kinds:", table.concat(list, ","))
+
+    while alive and mg.playing and mg.mode == "Run" and cfg.autoPlay do
+        local c, h, r = myChar()
+        if not (c and h and r) or h.Health <= 0 then
+            task.wait(0.3)
+        else
+            -- back on your feet: ragdolled / knocked over -> get up straight away
+            local st = h:GetState()
+            if (st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll
+                or (st == Enum.HumanoidStateType.Physics and os.clock() - mg.lastDash > 0.8))
+                and not lp:GetAttribute("Sliding") then
+                h.PlatformStand = false
+                h.Sit = false
+                h:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+
+            idx = nearestAhead(pts, idx, r.Position)
+            if idx >= #pts then
+                h:MoveTo(pts[#pts])
+            elseif lp:GetAttribute("Sliding") then
+                -- riding a slide: the ride carries us, just keep the index in sync
+                lastProgress = os.clock()
+            else
+                -- aim a few points ahead so the path is smooth, like a pro cutting corners
+                local tgt = math.min(#pts, idx + 3)
+                local kind = tostring(kinds[tgt] or "walk")
+                local goal = pts[tgt]
+                h:MoveTo(goal)
+                -- climbs / gaps / steps: jump
+                if kind ~= "walk" and kind ~= "slide" then h.Jump = true end
+                if goal.Y - r.Position.Y > 1.5 then h.Jump = true end
+                -- long straight bit ahead on the ground: dash
+                local ahead = math.min(#pts, idx + 10)
+                local straight = true
+                for i = idx + 1, ahead do
+                    if tostring(kinds[i] or "walk") ~= "walk" or math.abs(pts[i].Y - r.Position.Y) > 2 then straight = false break end
+                end
+                if straight and (pts[ahead] - r.Position).Magnitude > 18 then dashToward(pts[ahead]) end
+                -- stuck: no progress for a bit -> jump, then hop toward the next point
+                if idx > lastIdx then lastIdx, lastProgress = idx, os.clock() end
+                if os.clock() - lastProgress > 1.2 then
+                    h.Jump = true
+                    if os.clock() - lastProgress > 3 then
+                        h:MoveTo(pts[math.min(#pts, idx + 1)])
+                        lastProgress = os.clock()
+                    end
+                end
+            end
+            RunService.Heartbeat:Wait()
+        end
+    end
+    mg.playing = false
+end
+
+local function onMinigame(kind, data)
+    if not alive then return end
+    if kind == "invite" and cfg.autoJoin and type(data) == "table" and data.id then
+        task.delay(0.4, function() inv(Remotes.MinigameAction, "join", data.id, true) end)
+    elseif kind == "vote" and cfg.autoJoin and type(data) == "table" then
+        task.delay(0.8, function()
+            if data.step == "mode" then
+                -- Park Run is the one we can play perfectly: vote it when it's offered
+                local pick
+                for _, m in pairs(data.modes or {}) do
+                    if type(m) == "table" and m.ok ~= false and m.id == "Run" then pick = "Run" end
+                end
+                if not pick then
+                    for _, m in pairs(data.modes or {}) do
+                        if type(m) == "table" and m.ok ~= false then pick = m.id break end
+                    end
+                end
+                if pick then inv(Remotes.MinigameAction, "vote", "mode", pick) end
+            else
+                inv(Remotes.MinigameAction, "vote", "park", lp:GetAttribute("PlotId"))
+            end
+        end)
+    elseif kind == "travel" then
+        mg.mode = data and data.mode
+        -- skip the drive there
+        if cfg.autoJoin then task.delay(0.5, function() pcall(function() Remotes.Minigame:FireServer("skip") end) end) end
+    elseif kind == "start" then
+        mg.mode = data and data.mode
+        mg.route = data and data.route
+        if cfg.autoPlay and mg.mode == "Run" then
+            task.spawn(playRun, mg.route)
+        end
+    elseif kind == "done" or kind == "results" then
+        mg.playing = false
+        if kind == "done" and type(data) == "table" and data.cash then
+            notify(("Minigame done: place %s, +$%s"):format(tostring(data.place), tostring(data.cash)))
+        end
+    end
+end
+
+pcall(function()
+    table.insert(mgConns, Remotes.Minigame.OnClientEvent:Connect(onMinigame))
+end)
+
+--==================================================================
 -- UI (WindUI)
 --==================================================================
 local function guiRoot()
@@ -957,6 +1119,20 @@ TBuild:Button({
     end,
 })
 
+local TGames = Window:Tab({ Title = "Minigames", Icon = "trophy" })
+TGames:Toggle({
+    Title = "Auto Join + Vote",
+    Desc = "Joins every minigame invite, votes Park Run when it's offered and your park, skips the drive.",
+    Value = cfg.autoJoin,
+    Callback = function(v) cfg.autoJoin = v; saveConfig() end,
+})
+TGames:Toggle({
+    Title = "Auto Play Park Run",
+    Desc = "Runs the course for you on the shortest line, dashes on every straight, jumps gaps and gets straight back up if you're knocked over.",
+    Value = cfg.autoPlay,
+    Callback = function(v) cfg.autoPlay = v; saveConfig() end,
+})
+
 local TMisc = Window:Tab({ Title = "Misc", Icon = "settings" })
 TMisc:Button({
     Title = "Copy Discord",
@@ -1050,6 +1226,8 @@ env.VeltrixWaterPark = {
         cfg.autoBuild = false
         pcall(function() Window:Destroy() end)
         pcall(function() toggleGui:Destroy() end)
+        mg.playing = false
+        for _, c in ipairs(mgConns) do pcall(function() c:Disconnect() end) end
         env.VeltrixWaterPark = nil
     end,
 }
