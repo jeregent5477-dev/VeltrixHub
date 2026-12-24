@@ -894,6 +894,33 @@ local function buildLoop()
                 end
             end
 
+            -- a pricey extra (tier 4+) never blocks the build: grab a cheaper planned piece,
+            -- or keep decorating/building slides until the pricey one is close, then save for it
+            local bigWait = nil
+            if nextStep and (nextStep.tier or 0) >= 4 and money() - cfg.keepCash < priceOf(nextStep.item) then
+                local cash = money() - cfg.keepCash
+                local alt
+                for _, step in ipairs(plan) do
+                    local key = step.item .. "@" .. step.x .. "," .. step.z
+                    if not occ[step.x .. "," .. step.z] and not skipped[key] and unlocked(step.item) and priceOf(step.item) <= cash then
+                        alt = step
+                        break
+                    end
+                end
+                if alt then
+                    nextStep = alt
+                elseif cash >= priceOf(nextStep.item) * 0.6 then
+                    bigWait = nextStep
+                else
+                    nextStep = nil
+                end
+            end
+            if bigWait then
+                setStatus(("Almost there - saving for %s ($%d)"):format(bigWait.item, priceOf(bigWait.item)))
+                task.wait(1.5)
+                continue
+            end
+
             -- smart build gets first pick of the money
             local smart = smartStep(nextStep, lastFull)
             if smart == "did" then
